@@ -1,0 +1,52 @@
+{
+  "productName": "Riko Flow",
+  "version": "0.1.0",
+  "identifier": "dev.rikoflow.voice",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Riko Flow",
+        "width": 1030,
+        "height": 712,
+        "minWidth": 720,
+        "minHeight": 500
+      },
+      {
+        "skipTaskbar": true,
+        "transparent": true,
+        "shadow": false,
+        "label": "hud",
+        "focusable": false,
+        "url": "index.html#hud",
+        "resizable": false,
+        "visible": false,
+        "alwaysOnTop": true,
+        "decorations": false,
+        "width": 124,
+        "focus": false,
+        "height": 32
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "icon": [
+      "icons/icon.ico"
+    ],
+    "resources": [
+      "resources/**/*"
+    ]
+  }
+}
+
+
+
+

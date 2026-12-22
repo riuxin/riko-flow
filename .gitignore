@@ -1,0 +1,15 @@
+node_modules/
+dist/
+target/
+src-tauri/gen/
+.env*
+.runtime-cache/
+src-tauri/resources/*.bin
+src-tauri/resources/*.onnx
+src-tauri/resources/*.exe
+src-tauri/resources/*.dll
+src-tauri/resources/vulkan/
+*.db
+*.db-*
+*.log
+workspace.ps1

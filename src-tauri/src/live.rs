@@ -1,0 +1,255 @@
+use crate::{
+    audio::vad::Vad,
+    context::windows_reader::{inspect, target},
+    injector::unicode::insert,
+    llm::{commands::rewrite, edit::clean},
+    os_hooks::Mode,
+    stt::resident::Worker,
+};
+use crate::{
+    db::store::*,
+    llm::{Intent, LlmProvider, Request},
+    stt::{Options, SttProvider},
+};
+use std::{
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{sync_channel, SyncSender},
+    },
+    time::Instant,
+};
+use tauri::{AppHandle, Emitter};
+pub enum Job {
+    Start(Mode, crate::context::Target),
+    Preview(Vec<i16>),
+    Segment(Vec<i16>),
+    End(Box<[i16]>, Instant),
+}
+pub struct Live {
+    pub tx: SyncSender<Job>,
+    pub busy: std::sync::Arc<AtomicBool>,
+}
+pub fn launch(
+    app: AppHandle,
+    root: PathBuf,
+    flag: std::sync::Arc<AtomicBool>,
+) -> Result<Live, String> {
+    let db = open(&app)?;
+    let mut vad = Vad::open(&root).map_err(|e| e.to_string())?;
+    let model = crate::models::manage::path(&app)?;
+    let lang = get(&db, "language");
+    let mut engine = Worker::configured(
+        &root,
+        model.exists().then_some(model.as_path()),
+        if !model.exists() {
+            "en"
+        } else if lang.is_empty() {
+            "auto"
+        } else {
+            &lang
+        },
+        model.exists() && get(&db, "translate") == "on",
+    )
+    .map_err(|e| e.to_string())?;
+    let _ = app.emit("backend", if engine.2 { "Vulkan" } else { "CPU" });
+    let (tx, rx) = sync_channel(4);
+    let busy = std::sync::Arc::new(AtomicBool::new(false));
+    let processing = busy.clone();
+
+    std::thread::spawn(move || {
+        let mut snapshot = None;
+        let mut cached = None;
+        let mut prefix = String::new();
+        let mut symbols = Vec::new();
+        for job in rx {
+            if !flag.load(Ordering::Acquire) {
+                break;
+            }
+            match job {
+                Job::Start(mode, t) => {
+                    cached = None;
+                    prefix.clear();
+                    symbols.clear();
+                    if matches!(
+                        t.executable.to_lowercase().as_str(),
+                        "code.exe" | "cursor.exe" | "windowsterminal.exe"
+                    ) {
+                        if let Some(path) = std::env::var_os("RIKO_PROJECT") {
+                            symbols = crate::context::project::symbols(std::path::Path::new(&path));
+                        }
+                    }
+                    snapshot = policy(&db, &format!("{} {}", t.executable, t.title))
+                        .ok()
+                        .filter(|p| !p.deny)
+                        .and_then(|_| inspect(&t).ok())
+                        .map(|s| (mode, t, s));
+                }
+                Job::Segment(pcm) => {
+                    cached = None;
+                    if snapshot.is_some() {
+                        match phrase(&mut vad, &mut engine, &pcm) {
+                            Ok(text) => {
+                                prefix.push_str(&text);
+                                prefix.push(' ');
+                                let _ = app.emit("preview", &prefix);
+                            }
+                            Err(_) => snapshot = None,
+                        }
+                    }
+                }
+                Job::Preview(pcm) => {
+                    if snapshot.is_none() || processing.load(Ordering::Acquire) {
+                        continue;
+                    }
+                    if let Ok(s) = engine.decode(&pcm) {
+                        cached = Some((pcm.len(), s.clone()));
+                        if !processing.load(Ordering::Acquire) {
+                            let _ = app.emit("preview", format!("{prefix}{s}"));
+                        }
+                    }
+                }
+                Job::End(pcm, at) => {
+                    let outcome = (|| -> Result<String, String> {
+                        let (mode,t,ctx)=snapshot.take().ok_or("Cannot access this field. Click inside an editable, non-password field first.")?;
+                        if target().ok().as_ref() != Some(&t) {
+                            return Err("Focus changed".into());
+                        }
+                        let policy = policy(&db, &format!("{} {}", t.executable, t.title))?;
+                        let language = get(&db, "language");
+                        let stt = route(&db, &policy, "stt")?;
+                        let llm = route(&db, &policy, "cleanup")?;
+                        let mut vocab: Vec<_> =
+                            rows(&db, "dictionary")?.into_iter().map(|x| x.0).collect();
+                        vocab.extend(symbols.clone());
+                        let aliases = rows(&db, "aliases")?;
+                        vocab.extend(aliases.iter().map(|(a, b)| format!("{a} means {b}")));
+                        let speech = vad.trim(&pcm).map_err(|e| e.to_string())?;
+                        if speech.is_empty() && prefix.trim().is_empty() {
+                            return Err(if pcm.iter().all(|v| v.unsigned_abs() < 30) {
+                                "No mic signal. Check the Windows input device."
+                            } else {
+                                "No speech detected. Start speaking when the blue waveform appears."
+                            }
+                            .into());
+                        }
+                        if !flag.load(Ordering::Acquire) || target().ok().as_ref() != Some(&t) {
+                            return Err("Target changed".into());
+                        }
+                        let words = if let Some(ref api) = stt {
+                            if speech.is_empty() {
+                                String::new()
+                            } else {
+                                tauri::async_runtime::block_on(api.transcribe(
+                                    &crate::audio::Speech(speech.into()),
+                                    Options {
+                                        language:
+                                            (!language.is_empty()).then_some(language.as_str()),
+                                        translate: get(&db, "translate") == "on",
+                                        vocabulary: &vocab,
+                                    },
+                                ))
+                                .map_err(|e| format!("{e:?}"))?
+                            }
+                        } else {
+                            match cached.take() {
+                                Some((n, text))
+                                    if n <= pcm.len()
+                                        && pcm.len() - n < 8000
+                                        && !text.is_empty()
+                                        && pcm[n..].iter().all(|s| s.unsigned_abs() < 110) =>
+                                {
+                                    text
+                                }
+                                _ if speech.is_empty() => String::new(),
+                                _ => engine.decode(&speech).map_err(|e| e.to_string())?,
+                            }
+                        };
+                        let original = format!("{prefix}{words}");
+                        let words = if policy.style == "raw" {
+                            original
+                        } else {
+                            crate::context::project::resolve(&clean(&original, &aliases), &vocab)
+                        };
+                        if !flag.load(Ordering::Acquire) || target().ok().as_ref() != Some(&t) {
+                            return Err("Target changed".into());
+                        }
+                        let result = if let Some(api) = llm {
+                            let edit = mode == Mode::Command;
+                            if edit && ctx.selection.is_empty() {
+                                return Err("Select text first".into());
+                            }
+                            tauri::async_runtime::block_on(api.clean(Request {
+                                intent: if edit {
+                                    Intent::Edit {
+                                        instruction: &words,
+                                    }
+                                } else {
+                                    Intent::Dictate
+                                },
+                                text: if edit { &ctx.selection } else { &words },
+                                style: &policy.style,
+                                context: Some(&ctx),
+                                vocabulary: &vocab,
+                            }))
+                            .map_err(|e| format!("{e:?}"))?
+                        } else if mode == Mode::Command {
+                            rewrite(&ctx.selection, &words)
+                                .ok_or("Unsupported command or no selection")?
+                        } else if policy.style == "casual" {
+                            words.to_lowercase()
+                        } else {
+                            words
+                        };
+                        let result = expand(&db, &result)?;
+                        if result.is_empty() || result.starts_with('[') {
+                            return Err("No clear speech".into());
+                        }
+                        if !flag.load(Ordering::Acquire) {
+                            return Err("Cancelled".into());
+                        }
+                        if target().ok().as_ref() != Some(&t) {
+                            return Err("Focus changed. Insertion cancelled.".into());
+                        }
+                        let _ = app.emit("preview", &result);
+                        if t.pid != std::process::id() {
+                            if matches!(
+                                t.executable.to_lowercase().as_str(),
+                                "cmd.exe" | "powershell.exe" | "windowsterminal.exe" | "pwsh.exe"
+                            ) && result.contains(['\r', '\n'])
+                            {
+                                return Err("Multiline terminal input blocked".into());
+                            }
+                            insert(&t, &ctx.selection, &result).map_err(|_| {
+                                "Input blocked or field changed. Copy the text from Riko Flow."
+                            })?;
+                        }
+                        let ms = at.elapsed().as_millis() as i64;
+                        if policy.retain {
+                            db.execute("INSERT INTO history VALUES(?1,?2,datetime('now','localtime'),?3,?4)",rusqlite::params![result,t.executable,ms,stt.as_ref().map_or("local",|a|a.engine.name.as_str())]).map_err(|e|e.to_string())?;
+                        }
+
+                        Ok(format!("{} ms from release", at.elapsed().as_millis()))
+                    })();
+                    let _ = app.emit("complete", outcome.unwrap_or_else(|e| e));
+                    processing.store(false, Ordering::Release);
+                }
+            }
+        }
+    });
+    Ok(Live { tx, busy })
+}
+
+pub fn boundary(pcm: &[i16]) -> bool {
+    pcm.len() >= 48000
+        && pcm[pcm.len() - 4000..]
+            .iter()
+            .all(|s| s.unsigned_abs() < 120)
+}
+pub fn phrase(vad: &mut Vad, w: &mut Worker, pcm: &[i16]) -> Result<String, String> {
+    let s = vad.trim(pcm).map_err(|e| e.to_string())?;
+    if s.is_empty() {
+        return Ok(String::new());
+    }
+    w.decode(&s).map_err(|e| e.to_string())
+}

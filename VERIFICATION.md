@@ -1,0 +1,42 @@
+# Riko Flow verification
+
+This is a development build. It is not a release certification.
+
+## Local speech benchmark
+
+Windows SAPI generated hundred.wav from hundred.txt with 16 kHz mono PCM. The reference contains exactly 100 English words over 38.6 seconds. The engine uses Tiny English with a warm Vulkan backend. Recognition includes voice detection and basic cleanup. The test processes earlier phrases at pauses before timing the last segment. It does not measure microphone capture, cold model startup, queue contention during real-time speech, or network latency.
+
+| Last regression suite | Final processing | Normalized word errors |
+| --- | --- | --- |
+| Original trailing pause | 9.6, 12.3, 10.9 ms | 0 / 100 each |
+| Trailing silence removed | 84.0, 66.8, 67.7 ms | 0 / 100 each |
+
+A previous immediate-stop run measured 127–184 ms. Results vary with load. Word error rate uses edit distance after lowercasing and trimming punctuation from word boundaries. One synthesized voice cannot establish general accuracy.
+
+## 100-word Windows insertion
+
+The final successful self-test decoded the same recording with trailing silence removed. The clock starts after earlier phrases have finished. The app targets its own WebView2 textarea with Unicode SendInput and verifies the complete text through UI Automation.
+
+| Event | Cumulative time |
+| --- | ---: |
+| Final phrase recognition and cleanup | 65.7 ms |
+| Input dispatch returned | 441.5 ms |
+| All 100 words observed in the field | 1,657.1 ms |
+
+The uppercase selection replacement passed and the clipboard sequence number did not change. Another successful run took 2,023 ms. Some repeat runs canceled when the target changed. Readback includes selection and polling overhead. This is not a measurement of first-character paint. A 100 ms word-to-screen guarantee has not been achieved.
+
+## Hold-to-talk release
+
+The Windows HUD regression test simulated three releases and checked the native visibility flag. The release-to-hidden measurements were 3.27 ms, 2.37 ms and 5.90 ms. These timings exclude the physical keyboard and microphone drivers. Tests also cover key order, repeated holds, double-taps, third-key cancellation and quiet speech.
+
+## Coverage and gaps
+
+- Strict TypeScript and Vite production build, Clippy with warnings denied, 21 Rust tests, overlay foreground check and the in-app input benchmark passed. The GNU linker emitted a duplicate manifest warning.
+- No live microphone, loopback meeting, paid API, Ollama, optional Turbo download, extended memory soak, Bluetooth disconnect, physical suspend or elevated-editor test was performed.
+- The app uses only Ctrl + Win with automatic shortcut registration and on-demand microphone capture. It lacks the full onboarding wizard, configurable shortcuts, global undo and restyle, history audio replay, provider price estimates and per-stage charts. The Rust undo helper requires a matching selection.
+- Local cleanup uses limited rules. Cloud cleanup is optional. The meeting summary is extractive and action owners are not independently inferred. Local meetings use the bundled English model. The local worker does not inject vocabulary into the acoustic model. Project hints come from modified and untracked Git files.
+- Use a single instance. Monitor the preview when switching fields. Unicode typing is not atomic across applications. No clipboard swap is performed. The code is Windows-specific. The app has not been benchmarked against Wispr Flow.
+
+
+
+
