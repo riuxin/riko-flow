@@ -70,6 +70,7 @@ fn run(app: &AppHandle, flag: &Arc<AtomicBool>) -> Result<(), String> {
         .join("resources");
     let live = crate::live::launch(app.clone(), root, flag.clone())?;
     let db = crate::db::store::open(app)?;
+    let previews = !crate::models::manage::path(app)?.exists();
     let mut local = true;
     let mut origin = None;
     let mut offset = 0;
@@ -181,7 +182,7 @@ fn run(app: &AppHandle, flag: &Arc<AtomicBool>) -> Result<(), String> {
                     let capture = device.take();
                     native::hide(&hud)?;
                     active = false;
-                    if let Some(take) = capture.and_then(|mut mic| mic.buffer.stop()) {
+                    if let Some(take) = capture.map(Capture::finish).transpose()?.flatten() {
                         let _ = app.emit("phase", "Processing");
                         waiting = true;
                         live.busy.store(true, Ordering::Release);
@@ -217,7 +218,8 @@ fn run(app: &AppHandle, flag: &Arc<AtomicBool>) -> Result<(), String> {
                 continue;
             }
             if local
-                && pcm.len() >= last + 3200
+                && previews
+                && pcm.len() >= last + 6400
                 && pcm.len() < 160000
                 && pcm[pcm.len() - 3200..]
                     .iter()

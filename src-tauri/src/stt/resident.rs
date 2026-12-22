@@ -4,7 +4,7 @@ use std::{
     path::Path,
     process::{Child, ChildStdout, Command, Stdio},
 };
-pub struct Worker(Child, BufReader<ChildStdout>, pub bool);
+pub struct Worker(Child, BufReader<ChildStdout>, pub bool, String);
 impl Worker {
     pub fn open(root: &Path) -> std::io::Result<Self> {
         Self::configured(root, None, "en", false)
@@ -41,7 +41,7 @@ impl Worker {
             .stderr(Stdio::null())
             .spawn()?;
         let out = BufReader::new(child.stdout.take().unwrap());
-        let mut this = Self(child, out, root.ends_with("vulkan"));
+        let mut this = Self(child, out, root.ends_with("vulkan"), String::new());
         if this.line()? != "ready" {
             return Err(std::io::Error::other("Whisper failed to start"));
         }
@@ -54,8 +54,16 @@ impl Worker {
         }
         Ok(s.trim().to_string())
     }
+
+    pub fn set_vocabulary(&mut self, terms: impl Iterator<Item = String>) {
+        self.3 = hint(terms);
+    }
     pub fn decode(&mut self, pcm: &[i16]) -> std::io::Result<String> {
         let mut b = Vec::with_capacity(pcm.len() * 4 + 4);
+        if !self.3.is_empty() {
+            b.extend((-(self.3.len() as i32)).to_le_bytes());
+            b.extend_from_slice(self.3.as_bytes());
+        }
         b.extend((pcm.len() as u32).to_le_bytes());
         for v in pcm {
             b.extend((*v as f32 / 32768.).to_le_bytes());
@@ -73,6 +81,43 @@ impl Worker {
         }
         Ok(text)
     }
+}
+
+fn hint(terms: impl Iterator<Item = String>) -> String {
+    let mut seen = std::collections::HashSet::new();
+    let mut result = String::new();
+    for term in terms {
+        let word = term.trim();
+        if word.is_empty()
+            || word.len() > 80
+            || word.chars().any(char::is_control)
+            || result.len() + word.len() + 2 > 320
+            || !seen.insert(word.to_lowercase())
+        {
+            continue;
+        }
+        if !result.is_empty() {
+            result.push_str(", ");
+        }
+        result.push_str(word);
+    }
+    if !result.is_empty() {
+        result.push('.');
+    }
+    result
+}
+#[test]
+fn personal_hints() {
+    assert_eq!(
+        hint(
+            ["  Mars ", "mars", "bad\0term", ""]
+                .into_iter()
+                .map(String::from)
+        ),
+        "Mars."
+    );
+    assert!(hint((0..100).map(|i| format!("\u{e9}toile {i}"))).len() <= 320);
+    assert!(hint(std::iter::empty()).is_empty());
 }
 impl Drop for Worker {
     fn drop(&mut self) {

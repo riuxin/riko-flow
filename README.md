@@ -14,6 +14,14 @@ Keep the executable, WebView2Loader.dll and resources directory together. Launch
 2. Click an editable field, hold Ctrl + Win, wait for the small dark blue waveform, and speak. Release either key to hide the waveform immediately. Release both keys to allow insertion into the original field. Processing continues in the background. Check the main window for errors. Riko Flow previews text in its own window. Double-tapping never starts hands-free recording.
 3. Choose Pause shortcut to suspend dictation. Closing the main window keeps Riko Flow in the system tray. Left-click its icon or reopen from Start to restore the window. Right-click its icon and choose Quit Riko Flow to exit.
 
+## Personal vocabulary and fast dictation
+
+Each Windows account has its own vocabulary. Add names and terminology in Vocabulary or save a correction under Phonetic aliases. With history enabled, Teach alias also saves a correction. Select just the misheard words. Dictation reloads changes on each hold. Local Whisper gets a short hint from dictionary entries and correction targets of up to four words, with a 320-byte budget. Aliases still apply during cleanup even when they do not fit the hint. Raw style skips those replacements. The model weights stay unchanged.
+
+Local English rules tidy sentence starts, first-person contractions and punctuation spacing in default and professional styles. Set the language to English when using Turbo to enable these rules. Use raw style to preserve the recognizer's own wording. Review important names and numbers.
+
+Local dictation waits for at least eight seconds and a half-second quiet tail before splitting at a pause. Tiny shows partial previews. Turbo skips those previews to prioritize the final transcript. Final recognition uses the buffered speech, including the last audio queued at release. Rebuild both native workers with the app when upgrading.
+
 The status reports the time from hotkey release through dispatch. The target application may take additional time to render. Short phrases can change while recognition is running. Pauses let the worker process earlier phrases before release. The app does not type each partial hypothesis into other applications.
 
 ## Privacy and storage

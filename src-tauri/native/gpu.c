@@ -14,10 +14,19 @@ int main(void){
  if(!ctx)return 1;
  puts("ready");fflush(stdout);
  int n;
- while(fread(&n,4,1,stdin)==1 && n>0 && n<=28800000){
+ while(fread(&n,4,1,stdin)==1){
+ // A negative length prefixes one UTF-8 vocabulary hint before the sample count.
+ char prompt[1025]={0};
+ if(n<0){
+    if(n < -1024)return 2;
+    size_t bytes=(size_t)(-n);
+    if(fread(prompt,1,bytes,stdin)!=bytes||fread(&n,4,1,stdin)!=1)return 2;
+ }
+ if(n<=0||n>28800000)return 2;
  float *pcm=calloc(n+8000,sizeof(float));
  if(!pcm||fread(pcm,sizeof(float),n,stdin)!=(size_t)n)return 2;
  struct whisper_full_params p=whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
+ p.initial_prompt=prompt[0]?prompt:NULL;
  p.n_threads=4;p.no_context=true;p.no_timestamps=true;p.language=getenv("RIKO_LANG")?getenv("RIKO_LANG"):"en";p.translate=getenv("RIKO_TRANSLATE")&&*getenv("RIKO_TRANSLATE")==49;p.greedy.best_of=1;
  p.print_progress=p.print_realtime=p.print_timestamps=p.print_special=false;
  p.temperature_inc=0;p.suppress_nst=true;
@@ -33,12 +42,3 @@ int main(void){
  whisper_free(ctx);
  return 0;
 }
-
-
-
-
-
-
-
-
-

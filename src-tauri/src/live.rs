@@ -59,7 +59,6 @@ pub fn launch(
 
     std::thread::spawn(move || {
         let mut snapshot = None;
-        let mut cached = None;
         let mut prefix = String::new();
         let mut symbols = Vec::new();
         for job in rx {
@@ -68,8 +67,17 @@ pub fn launch(
             }
             match job {
                 Job::Start(mode, t) => {
-                    cached = None;
                     prefix.clear();
+                    let dictionary = rows(&db, "dictionary").unwrap_or_default();
+                    let corrections = rows(&db, "aliases").unwrap_or_default();
+                    engine.set_vocabulary(
+                        dictionary.into_iter().map(|(k, _)| k).chain(
+                            corrections
+                                .into_iter()
+                                .map(|(_, v)| v)
+                                .filter(|v| v.split_whitespace().count() <= 4),
+                        ),
+                    );
                     symbols.clear();
                     if matches!(
                         t.executable.to_lowercase().as_str(),
@@ -86,7 +94,6 @@ pub fn launch(
                         .map(|s| (mode, t, s));
                 }
                 Job::Segment(pcm) => {
-                    cached = None;
                     if snapshot.is_some() {
                         match phrase(&mut vad, &mut engine, &pcm) {
                             Ok(text) => {
@@ -103,7 +110,6 @@ pub fn launch(
                         continue;
                     }
                     if let Ok(s) = engine.decode(&pcm) {
-                        cached = Some((pcm.len(), s.clone()));
                         if !processing.load(Ordering::Acquire) {
                             let _ = app.emit("preview", format!("{prefix}{s}"));
                         }
@@ -151,25 +157,28 @@ pub fn launch(
                                 ))
                                 .map_err(|e| format!("{e:?}"))?
                             }
+                        } else if speech.is_empty() {
+                            String::new()
                         } else {
-                            match cached.take() {
-                                Some((n, text))
-                                    if n <= pcm.len()
-                                        && pcm.len() - n < 8000
-                                        && !text.is_empty()
-                                        && pcm[n..].iter().all(|s| s.unsigned_abs() < 110) =>
-                                {
-                                    text
-                                }
-                                _ if speech.is_empty() => String::new(),
-                                _ => engine.decode(&speech).map_err(|e| e.to_string())?,
-                            }
+                            engine.decode(&speech).map_err(|e| e.to_string())?
                         };
                         let original = format!("{prefix}{words}");
                         let words = if policy.style == "raw" {
                             original
                         } else {
-                            crate::context::project::resolve(&clean(&original, &aliases), &vocab)
+                            let cleaned = clean(&original, &aliases);
+                            let formatted = if llm.is_some() || mode == Mode::Command {
+                                cleaned
+                            } else if policy.style == "casual" {
+                                cleaned.to_lowercase()
+                            } else if (policy.style.is_empty() || policy.style == "professional")
+                                && (language.starts_with("en") || !model.exists())
+                            {
+                                crate::llm::edit::polish(&cleaned)
+                            } else {
+                                cleaned
+                            };
+                            crate::context::project::resolve(&formatted, &vocab)
                         };
                         if !flag.load(Ordering::Acquire) || target().ok().as_ref() != Some(&t) {
                             return Err("Target changed".into());
@@ -196,8 +205,6 @@ pub fn launch(
                         } else if mode == Mode::Command {
                             rewrite(&ctx.selection, &words)
                                 .ok_or("Unsupported command or no selection")?
-                        } else if policy.style == "casual" {
-                            words.to_lowercase()
                         } else {
                             words
                         };
@@ -241,8 +248,8 @@ pub fn launch(
 }
 
 pub fn boundary(pcm: &[i16]) -> bool {
-    pcm.len() >= 48000
-        && pcm[pcm.len() - 4000..]
+    pcm.len() >= 8 * 16000
+        && pcm[pcm.len() - 8000..]
             .iter()
             .all(|s| s.unsigned_abs() < 120)
 }

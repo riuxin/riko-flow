@@ -113,10 +113,26 @@ impl Capture {
             buffer: Buffer::default(),
         })
     }
+    pub fn finish(mut self) -> Result<Option<Speech>, String> {
+        // Bound the drain to audio already queued at release.
+        let queued = self.rx.slots();
+        self.drain_samples(queued)?;
+        // Recover the denoiser's delayed frame and any unfinished frame.
+        for frame in [&self.previous[..], &self.frame[..self.pos]] {
+            for chunk in frame.as_chunks::<3>().0 {
+                self.buffer.push((chunk.iter().sum::<f32>() / 3.) as i16);
+            }
+        }
+        Ok(self.buffer.stop())
+    }
     pub fn drain(&mut self) -> Result<f32, String> {
+        self.drain_samples(self.rx.slots())
+    }
+    fn drain_samples(&mut self, limit: usize) -> Result<f32, String> {
         let mut energy = 0.;
         let mut count = 0;
-        while let Ok(s) = self.rx.pop() {
+        for _ in 0..limit {
+            let Ok(s) = self.rx.pop() else { break };
             energy += s * s;
             count += 1;
             self.phase += 48000;

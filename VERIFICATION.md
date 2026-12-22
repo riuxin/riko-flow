@@ -4,12 +4,12 @@ This is a development build. It is not a release certification.
 
 ## Local speech benchmark
 
-Windows SAPI generated hundred.wav from hundred.txt with 16 kHz mono PCM. The reference contains exactly 100 English words over 38.6 seconds. The engine uses Tiny English with a warm Vulkan backend. Recognition includes voice detection and basic cleanup. The test processes earlier phrases at pauses before timing the last segment. It does not measure microphone capture, cold model startup, queue contention during real-time speech, or network latency.
+Windows SAPI generated hundred.wav from hundred.txt with 16 kHz mono PCM. The reference contains exactly 100 English words over 38.6 seconds. The engine uses Tiny English with a warm CPU backend. Recognition includes voice detection and basic cleanup. The test processes earlier phrases at pauses before timing the last segment. It does not measure microphone capture, cold model startup, queue contention during real-time speech, or network latency.
 
 | Last regression suite | Final processing | Normalized word errors |
 | --- | --- | --- |
-| Original trailing pause | 9.6, 12.3, 10.9 ms | 0 / 100 each |
-| Trailing silence removed | 84.0, 66.8, 67.7 ms | 0 / 100 each |
+| Original trailing pause | 13.7, 9.0, 8.3 ms | 0 / 100 each |
+| Trailing silence removed | 391.5, 587.3, 709.2 ms | 0 / 100 each |
 
 A previous immediate-stop run measured 127–184 ms. Results vary with load. Word error rate uses edit distance after lowercasing and trimming punctuation from word boundaries. One synthesized voice cannot establish general accuracy.
 
@@ -31,7 +31,7 @@ The Windows HUD regression test simulated three releases and checked the native 
 
 ## Coverage and gaps
 
-- Strict TypeScript and Vite production build, Clippy with warnings denied, 21 Rust tests, overlay foreground check and the in-app input benchmark passed. The GNU linker emitted a duplicate manifest warning.
+- Strict TypeScript and Vite production build, Clippy with warnings denied, 23 Rust tests passed. The overlay foreground check and in-app input benchmark were run on a previous build. The GNU linker emitted a duplicate manifest warning.
 - No live microphone, loopback meeting, paid API, Ollama, optional Turbo download, extended memory soak, Bluetooth disconnect, physical suspend or elevated-editor test was performed.
 - The app uses only Ctrl + Win with automatic shortcut registration and on-demand microphone capture. It lacks the full onboarding wizard, configurable shortcuts, global undo and restyle, history audio replay, provider price estimates and per-stage charts. The Rust undo helper requires a matching selection.
 - Local cleanup uses limited rules. Cloud cleanup is optional. The meeting summary is extractive and action owners are not independently inferred. Local meetings use the bundled English model. The local worker does not inject vocabulary into the acoustic model. Project hints come from modified and untracked Git files.
