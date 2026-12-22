@@ -15,6 +15,7 @@ pub struct Api {
     pub base: String,
     pub token: String,
 }
+const MAX_RESPONSE: usize = 2 * 1024 * 1024;
 fn fail(_: reqwest::Error) -> Failure {
     Failure::Engine("Provider request failed".into())
 }
@@ -31,6 +32,7 @@ impl Api {
         }
         let client = Client::builder()
             .no_proxy()
+            .https_only(!local)
             .timeout(std::time::Duration::from_secs(60))
             .redirect(reqwest::redirect::Policy::none())
             .build()
@@ -46,14 +48,21 @@ impl Api {
         Ok(b)
     }
     async fn send(&self, b: reqwest::RequestBuilder) -> Result<Value> {
-        b.send()
+        let mut response = b
+            .send()
             .await
             .map_err(fail)?
             .error_for_status()
-            .map_err(fail)?
-            .json()
-            .await
-            .map_err(fail)
+            .map_err(fail)?;
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(fail)? {
+            if body.len() + chunk.len() > MAX_RESPONSE {
+                return Err(Failure::Engine("Provider response too large".into()));
+            }
+            body.extend_from_slice(&chunk);
+        }
+        serde_json::from_slice(&body)
+            .map_err(|_| Failure::Engine("Invalid provider response".into()))
     }
 }
 #[async_trait::async_trait]
@@ -154,6 +163,28 @@ impl LlmProvider for Api {
         }
         Ok(clean)
     }
+}
+#[test]
+fn only_safe_destinations() {
+    let api = |base: &str, location| Api {
+        engine: Engine {
+            name: "custom".into(),
+            model: "m".into(),
+            location,
+        },
+        base: base.into(),
+        token: "t".into(),
+    };
+    use crate::models::Location::{OnDevice, Remote};
+    assert!(api("https://example.com/v1", Remote).post("/x").is_ok());
+    assert!(api("http://127.0.0.1:11434/v1", OnDevice)
+        .post("/x")
+        .is_ok());
+    assert!(api("http://example.com/v1", Remote).post("/x").is_err());
+    assert!(api("http://127.0.0.1.example.com/v1", Remote)
+        .post("/x")
+        .is_err());
+    assert!(api("https://example.com/v1", OnDevice).post("/x").is_err());
 }
 #[test]
 fn strict_output() {

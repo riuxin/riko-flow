@@ -3,6 +3,8 @@ pub fn symbols(root: &Path) -> Vec<String> {
     let Ok(out) = Command::new("git")
         .current_dir(root)
         .creation_flags(0x08000000)
+        // core.fsmonitor names a program that git runs, so never honour the repository's value.
+        .args(["-c", "core.fsmonitor=false"])
         .args(["ls-files", "-m", "-o", "--exclude-standard", "-z"])
         .output()
     else {
@@ -53,6 +55,28 @@ pub fn resolve(text: &str, terms: &[String]) -> String {
         }
     }
     result
+}
+#[test]
+fn repository_config_cannot_run_commands() {
+    let root = std::env::temp_dir().join(format!("riko-fsmonitor-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let git = |args: &[&str]| {
+        assert!(Command::new("git")
+            .current_dir(&root)
+            .args(args)
+            .status()
+            .unwrap()
+            .success())
+    };
+    git(&["init", "-q"]);
+    std::fs::write(root.join("a.rs"), "fn alpha() {}").unwrap();
+    git(&["add", "a.rs"]);
+    git(&["config", "core.fsmonitor", "echo ran > marker.txt"]);
+    symbols(&root);
+    let ran = root.join("marker.txt").exists();
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(!ran, "a repository setting executed a command");
 }
 #[test]
 fn casing() {

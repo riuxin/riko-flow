@@ -220,10 +220,8 @@ pub fn launch(
                         }
                         let _ = app.emit("preview", &result);
                         if t.pid != std::process::id() {
-                            if matches!(
-                                t.executable.to_lowercase().as_str(),
-                                "cmd.exe" | "powershell.exe" | "windowsterminal.exe" | "pwsh.exe"
-                            ) && result.contains(['\r', '\n'])
+                            if crate::injector::is_terminal(&t.executable)
+                                && result.contains(['\r', '\n'])
                             {
                                 return Err("Multiline terminal input blocked".into());
                             }

@@ -6,6 +6,10 @@ pub fn open(app: &AppHandle) -> Res<Connection> {
     let dir = app.path().app_local_data_dir().map_err(err)?;
     std::fs::create_dir_all(&dir).map_err(err)?;
     let c = Connection::open(dir.join("riko.db")).map_err(err)?;
+    c.busy_timeout(std::time::Duration::from_secs(5))
+        .map_err(err)?;
+    // Overwrite deleted rows instead of leaving their text in free pages.
+    c.pragma_update(None, "secure_delete", true).map_err(err)?;
     init(&c)?;
     Ok(c)
 }
@@ -41,6 +45,76 @@ fn table(t: &str) -> Res<&str> {
         _ => Err("Unknown collection".into()),
     }
 }
+const PROVIDERS: [&str; 4] = ["groq", "openai", "deepgram", "custom"];
+/// Rejects anything the UI could not have produced before it reaches storage.
+fn validate(group: &str, key: &str, value: Option<&str>) -> Res<()> {
+    if key.is_empty() {
+        return Err("Enter a name".into());
+    }
+    if key.len() > 256 || key.chars().any(char::is_control) {
+        return Err("Name is too long or contains control characters".into());
+    }
+    if value.is_some_and(|v| v.len() > 16384 || v.contains('\0')) {
+        return Err("Value is too long".into());
+    }
+    if group == "credentials" {
+        return if PROVIDERS.contains(&key) && value.is_none_or(|v| v.len() <= 1024) {
+            Ok(())
+        } else {
+            Err("Invalid API key or service".into())
+        };
+    }
+    table(group)?;
+    // Removing a row is always safe, except that settings must stay known names.
+    let v = value.unwrap_or_default();
+    let allowed = match (group, key) {
+        ("settings", "retention" | "translate") => matches!(v, "on" | "off"),
+        ("settings", "stt") => v == "local" || PROVIDERS.contains(&v),
+        ("settings", "cleanup") => {
+            matches!(v, "rules" | "groq" | "openai" | "ollama" | "custom")
+        }
+        ("settings", "language") => {
+            (2..=8).contains(&v.len()) && v.chars().all(|c| c.is_ascii_alphabetic() || c == '-')
+        }
+        ("settings", "stt_model" | "cleanup_model") => {
+            v.len() <= 128
+                && v.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "-._:/".contains(c))
+        }
+        ("settings", "endpoint") => return value.map_or(Ok(()), |v| endpoint(v).map(|_| ())),
+        ("settings", _) => return Err("Invalid preference".into()),
+        ("privacy_rules", _) => {
+            value.is_none() || matches!(v, "private" | "deny" | "local" | "no log")
+        }
+        ("app_profiles", _) => {
+            value.is_none() || matches!(v, "casual" | "professional" | "code" | "raw")
+        }
+        _ => true,
+    };
+    if allowed || (group == "settings" && value.is_none()) {
+        Ok(())
+    } else {
+        Err("Invalid value".into())
+    }
+}
+fn endpoint(value: &str) -> Res<reqwest::Url> {
+    let u = reqwest::Url::parse(value).map_err(err)?;
+    if u.scheme() != "https"
+        || u.host_str().is_none()
+        || !u.username().is_empty()
+        || u.password().is_some()
+        || u.query().is_some()
+        || u.fragment().is_some()
+    {
+        return Err("Enter an HTTPS base URL without credentials".into());
+    }
+    Ok(u)
+}
+/// True when a saved key would now be sent to a different server.
+fn moves_key(old: &str, new: &str) -> bool {
+    !old.is_empty()
+        && endpoint(old).map(|u| u.origin()).ok() != endpoint(new).map(|u| u.origin()).ok()
+}
 pub fn rows(c: &Connection, t: &str) -> Res<Vec<(String, String)>> {
     let mut stmt = c
         .prepare(&format!(
@@ -56,9 +130,7 @@ pub fn rows(c: &Connection, t: &str) -> Res<Vec<(String, String)>> {
 #[tauri::command]
 pub fn save(app: AppHandle, group: String, key: String, value: Option<String>) -> Res<()> {
     let key = key.trim();
-    if key.is_empty() {
-        return Err("Enter a name".into());
-    }
+    validate(&group, key, value.as_deref())?;
     if group == "credentials" {
         let e = keyring::Entry::new("Riko Flow", key).map_err(err)?;
         return match value {
@@ -70,28 +142,15 @@ pub fn save(app: AppHandle, group: String, key: String, value: Option<String>) -
     let c = open(&app)?;
     let t = table(&group)?;
     if t == "settings"
-        && !matches!(
-            key,
-            "retention"
-                | "stt"
-                | "cleanup"
-                | "stt_model"
-                | "cleanup_model"
-                | "endpoint"
-                | "language"
-                | "translate"
-        )
+        && key == "endpoint"
+        && moves_key(&get(&c, "endpoint"), value.as_deref().unwrap_or_default())
     {
-        return Err("Invalid preference".into());
-    }
-    if t == "settings" && key == "endpoint" {
-        let u = reqwest::Url::parse(value.as_deref().unwrap_or_default()).map_err(err)?;
-        if u.scheme() != "https"
-            || !u.username().is_empty()
-            || u.password().is_some()
-            || u.query().is_some()
+        match keyring::Entry::new("Riko Flow", "custom")
+            .map_err(err)?
+            .delete_credential()
         {
-            return Err("Enter an HTTPS base URL without credentials".into());
+            Ok(()) | Err(keyring::Error::NoEntry) => {}
+            Err(e) => return Err(err(e)),
         }
     }
     if let Some(v) = value {
@@ -105,8 +164,26 @@ pub fn save(app: AppHandle, group: String, key: String, value: Option<String>) -
     .map_err(err)?;
     Ok(())
 }
+fn erase(c: &Connection, group: &str) -> Res<()> {
+    let t = match group {
+        "history" | "meetings" => group,
+        _ => return Err("Unknown collection".into()),
+    };
+    // Rebuilding drops the old search terms and VACUUM rewrites the file without them.
+    c.execute_batch(&format!(
+        "DELETE FROM {t}; INSERT INTO {t}({t}) VALUES('rebuild'); VACUUM;"
+    ))
+    .map_err(err)
+}
+#[tauri::command]
+pub fn clear(app: AppHandle, group: String) -> Res<()> {
+    erase(&open(&app)?, &group)
+}
 #[tauri::command]
 pub fn list(app: AppHandle, group: String, query: String) -> Res<Value> {
+    if query.len() > 256 {
+        return Err("Search text is too long".into());
+    }
     let c = open(&app)?;
     if !matches!(group.as_str(), "history" | "meetings") {
         return Ok(json!(rows(&c, &group)?));
@@ -235,6 +312,49 @@ pub fn expand(c: &Connection, s: &str) -> Res<String> {
         }
     }
     Ok(s.into())
+}
+#[test]
+fn rejects_unexpected_writes() {
+    assert!(validate("credentials", "groq", Some("key")).is_ok());
+    assert!(validate("credentials", "windows-login", Some("key")).is_err());
+    assert!(validate("settings", "retention", Some("on")).is_ok());
+    assert!(validate("settings", "retention", Some("maybe")).is_err());
+    assert!(validate("settings", "anything", None).is_err());
+    assert!(validate("settings", "endpoint", Some("http://example.com/v1")).is_err());
+    assert!(validate("settings", "endpoint", Some("https://me:pw@example.com/v1")).is_err());
+    assert!(validate("privacy_rules", "bank", Some("allow")).is_err());
+    assert!(validate("privacy_rules", "bank", None).is_ok());
+    assert!(validate("history", "x", Some("y")).is_err());
+    assert!(validate("snippets", "x", Some(&"a".repeat(20000))).is_err());
+}
+#[test]
+fn saved_key_does_not_follow_a_new_host() {
+    assert!(!moves_key("", "https://a.example/v1"));
+    assert!(!moves_key("https://a.example/v1", "https://a.example/v2"));
+    assert!(moves_key("https://a.example/v1", "https://b.example/v1"));
+    assert!(moves_key("https://a.example/v1", ""));
+}
+#[test]
+fn erased_history_leaves_no_text_on_disk() {
+    let file = std::env::temp_dir().join(format!("riko-erase-{}.db", std::process::id()));
+    let _ = std::fs::remove_file(&file);
+    let c = Connection::open(&file).unwrap();
+    c.pragma_update(None, "secure_delete", true).unwrap();
+    init(&c).unwrap();
+    c.execute_batch("INSERT INTO history VALUES('zanzibarsecret','app','today',1,'local')")
+        .unwrap();
+    let found = || {
+        std::fs::read(&file)
+            .unwrap()
+            .windows(14)
+            .any(|w| w == b"zanzibarsecret")
+    };
+    assert!(found());
+    erase(&c, "history").unwrap();
+    assert!(!found());
+    assert!(erase(&c, "settings").is_err());
+    drop(c);
+    let _ = std::fs::remove_file(&file);
 }
 #[test]
 fn integration() {

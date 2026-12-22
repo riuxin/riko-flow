@@ -26,11 +26,11 @@ The status reports the time from hotkey release through dispatch. The target app
 
 ## Privacy and storage
 
-Local recognition and rules are the defaults. The microphone opens for each dictation or meeting. Wait for the waveform before speaking because there is no idle pre-roll. A preview stays visible until replaced or the app closes. Saving history is off by default. Enabling history saves text, not audio, in the local SQLite database under %LOCALAPPDATA%\dev.rikoflow.voice. Turning history off leaves previous records in place. The database is not encrypted. API keys use Windows Credential Manager under Riko Flow.
+Local recognition and rules are the defaults. The microphone opens for each dictation or meeting. Wait for the waveform before speaking because there is no idle pre-roll. A preview stays visible until replaced or the app closes. Saving history is off by default. Enabling history saves text, not audio, in the local SQLite database under %LOCALAPPDATA%\dev.rikoflow.voice. Turning history off leaves previous records in place. The database is not encrypted. The **Delete all** buttons on the History and Meetings pages erase saved text from the database file. API keys use Windows Credential Manager under Riko Flow. See [SECURITY.md](SECURITY.md) for the protections, their limits and how to report a problem.
 
 Cloud STT transmits audio and vocabulary. Cloud editing can send the transcript, selection, surrounding text, and vocabulary. Pause the shortcut before changing settings. Rules use executable and title substrings. They cannot detect sensitive domains hidden from the window title. Add rules for sensitive apps and pause the shortcut before entering private data. A local rule prevents both cloud stages. A private rule also disables history. Explicit copy and export actions still work.
 
-Use Groq, Deepgram or OpenAI with your own keys. Custom endpoints require an HTTPS base URL including the API version, a saved key and appropriate model names. Ollama uses its local OpenAI-compatible service at 127.0.0.1 port 11434. Supply an installed model name. Selecting a remote service may incur fees.
+Use Groq, Deepgram or OpenAI with your own keys. Custom endpoints require an HTTPS base URL including the API version, a saved key and appropriate model names. Moving the endpoint to another server deletes the saved custom key, so enter it again. Ollama uses its local OpenAI-compatible service at 127.0.0.1 port 11434. Supply an installed model name. Selecting a remote service may incur fees.
 
 ## Engines and meetings
 
@@ -42,7 +42,7 @@ For meetings, obtain permission from everyone, pause the shortcut, and choose St
 
 ## Build from source
 
-Use Windows x64, current Node.js and npm, Rust stable, WebView2 and a full MinGW-w64 x64 toolchain including gcc.exe, windres and dlltool. Run PowerShell from the repository root. The setup script verifies SHA-256 digests for the pinned dependencies and builds the CPU and Vulkan speech workers. Run it once before building. Quit the app first if updating runtime files.
+Use Windows x64, current Node.js and npm, Rust stable, WebView2 and a full MinGW-w64 x64 toolchain including gcc.exe, windres and dlltool. Run PowerShell from the repository root. The setup script verifies SHA-256 digests for the pinned dependencies and builds the CPU and Vulkan speech workers. Run it once before building. Quit the app first if updating runtime files. Share only release builds (npm run tauri -- build) because development builds contain test switches. See [CONTRIBUTING.md](CONTRIBUTING.md) before sending a change.
 
     .\setup-runtime.ps1
     npm ci

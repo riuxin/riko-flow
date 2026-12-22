@@ -30,7 +30,9 @@ function Collection({group,title,hint,options}:{group:string,title:string,hint:s
 function Archive({group}:{group:string}){
  const [q,query]=useState(''),[items,set]=useState<Entry[]>([])
  useEffect(()=>{let live=true;list<Entry>(group,q).then(x=>{if(live)set(x)}).catch(alertError);return()=>{live=false}},[group,q])
+ const erase=()=>{if(window.confirm('Permanently delete all saved '+group+'?'))invoke('clear',{group}).then(()=>{set([]);query('')}).catch(alertError)}
  return <><input className="w-full" placeholder="Search saved text" value={q} onChange={e=>query(e.target.value)}/>
+ <button onClick={erase}><Trash2 size={15}/> Delete all saved {group}</button>
  {!items.length&&<article><h2>No matching entries</h2><p>Enable local history in App rules to save future sessions.</p></article>}
  {items.map(r=><article key={r.id}><small>{r.stamp} · {r.app} · {r.engine} {r.ms>0&&' · '+r.ms+' ms'}</small><div className="my-4 whitespace-pre-wrap">{r.text}</div>
  <div className="flex gap-3"><button onClick={()=>copy(r.text)}><Copy size={15}/> Copy</button>{group==='meetings'?<button onClick={()=>exportMd(r.text)}>Export Markdown</button>:<button onClick={()=>{const from=prompt('Misheard words',r.text);if(from){const to=prompt('Correct spelling');if(to)save('aliases',from,to).then(()=>window.alert('Alias saved')).catch(alertError)}}}>Teach alias</button>}</div></article>)}</>

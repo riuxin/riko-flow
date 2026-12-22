@@ -3,6 +3,9 @@ dist/
 target/
 src-tauri/gen/
 .env*
+*.pem
+*.key
+*.pfx
 .runtime-cache/
 src-tauri/resources/*.bin
 src-tauri/resources/*.onnx

@@ -1,5 +1,5 @@
 use std::{
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
     os::windows::process::CommandExt,
     path::Path,
     process::{Child, ChildStdout, Command, Stdio},
@@ -49,7 +49,7 @@ impl Worker {
     }
     fn line(&mut self) -> std::io::Result<String> {
         let mut s = String::new();
-        if self.1.read_line(&mut s)? == 0 {
+        if (&mut self.1).take(1 << 20).read_line(&mut s)? == 0 {
             return Err(std::io::Error::other("Whisper worker stopped"));
         }
         Ok(s.trim().to_string())

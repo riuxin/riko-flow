@@ -28,6 +28,27 @@ fn runtime_info() -> (&'static str, &'static str, &'static str) {
         env!("CARGO_PKG_VERSION"),
     )
 }
+type Handler = Box<dyn Fn(tauri::ipc::Invoke) -> bool + Send + Sync>;
+/// The HUD only draws a waveform, so every command is limited to the main window.
+fn commands() -> Handler {
+    let handler: Handler = Box::new(tauri::generate_handler![
+        runtime_info,
+        session::arm,
+        db::store::list,
+        db::store::save,
+        db::store::clear,
+        meetings::record::meeting,
+        meetings::record::export_notes,
+        models::manage::model
+    ]);
+    Box::new(move |invoke| {
+        if invoke.message.webview_ref().label() != "main" {
+            invoke.resolver.reject("Not allowed from this window");
+            return true;
+        }
+        handler(invoke)
+    })
+}
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
@@ -49,15 +70,7 @@ pub fn run() {
                 }
             }
         })
-        .invoke_handler(tauri::generate_handler![
-            runtime_info,
-            session::arm,
-            db::store::list,
-            db::store::save,
-            meetings::record::meeting,
-            meetings::record::export_notes,
-            models::manage::model
-        ])
+        .invoke_handler(commands())
         .run(tauri::generate_context!())
         .expect("Riko Flow startup failed");
 }

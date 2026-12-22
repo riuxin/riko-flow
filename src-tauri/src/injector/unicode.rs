@@ -6,11 +6,7 @@ use crate::{
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 pub struct Unicode;
 pub fn insert(t: &Target, selection: &str, text: &str) -> Result<Receipt> {
-    if text.is_empty()
-        || text
-            .chars()
-            .any(|c| c.is_control() && c != '\n' && c != '\r')
-    {
+    if text.is_empty() || text.chars().any(is_unsafe_char) {
         return Err(Failure::AccessDenied);
     }
     // Release of the first modifier ends dictation. Never inject under the other one.
