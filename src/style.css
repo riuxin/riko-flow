@@ -3,8 +3,7 @@ body{background:radial-gradient(ellipse at top left,#163034,transparent 60%),#11
 .overlay{background:transparent;overflow:hidden}.overlay #root{height:100vh;display:grid;place-items:center}
 .pill{display:flex;align-items:center;justify-content:center;width:28px;height:13px;border-radius:99px;background:linear-gradient(#172f69,#071639);border:1px solid #4263a4;box-shadow:inset 0 1px #96b8ff35,0 1px 4px #020d2f80}
 
-.pill.Processing{background:linear-gradient(110deg,#071538 20%,#2e50a2,#071538 80%);background-size:250%;animation:slide .8s infinite}
-.pill.fault{width:auto;padding:0 9px;height:22px;color:#edf4ff;font-size:11px;white-space:nowrap}@keyframes slide{to{background-position:180%}}
+.pill.fault{width:auto;padding:0 9px;height:22px;color:#edf4ff;font-size:11px;white-space:nowrap}
 .shell{display:grid;grid-template-columns:209px 1fr;height:100vh;color:#f1f4f4;letter-spacing:-.015em}
 aside{padding:24px 12px;display:flex;flex-direction:column;gap:5px;background:#101315ed;border-right:1px solid #ffffff10}
 .logo{font-size:17px;font-weight:650;display:flex;align-items:center;gap:8px;margin:2px 10px 32px}

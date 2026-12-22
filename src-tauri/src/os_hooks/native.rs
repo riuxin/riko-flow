@@ -97,6 +97,17 @@ unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     }
     CallNextHookEx(None, code, w, l)
 }
+/// Sleeps until input or a hook call arrives for this thread, or the timeout passes.
+pub fn wait(timeout: std::time::Duration) {
+    unsafe {
+        MsgWaitForMultipleObjectsEx(
+            None,
+            timeout.as_millis() as u32,
+            QS_ALLINPUT,
+            MWMO_INPUTAVAILABLE,
+        );
+    }
+}
 pub struct Hook(HHOOK);
 impl Hook {
     pub fn attach(tx: SyncSender<Edge>) -> windows::core::Result<Self> {
@@ -250,6 +261,21 @@ mod tests {
             assert_eq!(k.update(a, false), Some(Key::Chord));
             assert_eq!(k.update(b, false), None);
         }
+    }
+    #[test]
+    fn wait_sleeps_until_a_message_arrives() {
+        use windows::Win32::System::Threading::GetCurrentThreadId;
+        let limit = std::time::Duration::from_millis(400);
+        let mut msg = MSG::default();
+        // Creates this thread's message queue.
+        let _ = unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) };
+        let idle = Instant::now();
+        wait(limit);
+        assert!(idle.elapsed() >= limit / 2);
+        unsafe { PostThreadMessageW(GetCurrentThreadId(), WM_APP, WPARAM(0), LPARAM(0)) }.unwrap();
+        let woken = Instant::now();
+        wait(limit);
+        assert!(woken.elapsed() < limit / 2);
     }
     #[test]
     fn shortcuts() {

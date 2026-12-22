@@ -15,9 +15,9 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
-        mpsc::{sync_channel, SyncSender},
+        mpsc::{sync_channel, RecvTimeoutError, SyncSender},
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 use tauri::{AppHandle, Emitter};
 pub enum Job {
@@ -26,9 +26,50 @@ pub enum Job {
     Segment(Vec<i16>),
     End(Box<[i16]>, Instant),
 }
+/// The speech model is by far the largest user of memory, so it is dropped when unused.
+const IDLE: Duration = Duration::from_secs(120);
+struct OnDemand<T> {
+    value: Option<T>,
+    load: Box<dyn FnMut() -> Result<T, String> + Send>,
+    ready: std::sync::Arc<AtomicBool>,
+}
+impl<T> OnDemand<T> {
+    fn get(&mut self) -> Result<&mut T, String> {
+        let value = match self.value.take() {
+            Some(value) => value,
+            None => (self.load)()?,
+        };
+        self.ready.store(true, Ordering::Release);
+        Ok(self.value.insert(value))
+    }
+    fn unload(&mut self) {
+        self.ready.store(false, Ordering::Release);
+        self.value = None;
+    }
+}
+#[test]
+fn unused_engine_is_released_and_reloaded() {
+    let loads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = loads.clone();
+    let mut engine = OnDemand {
+        value: None,
+        load: Box::new(move || Ok(count.fetch_add(1, Ordering::SeqCst))),
+        ready: Default::default(),
+    };
+    engine.get().unwrap();
+    engine.get().unwrap();
+    assert_eq!(loads.load(Ordering::SeqCst), 1);
+    assert!(engine.ready.load(Ordering::SeqCst));
+    engine.unload();
+    assert!(engine.value.is_none() && !engine.ready.load(Ordering::SeqCst));
+    engine.get().unwrap();
+    assert_eq!(loads.load(Ordering::SeqCst), 2);
+}
 pub struct Live {
     pub tx: SyncSender<Job>,
     pub busy: std::sync::Arc<AtomicBool>,
+    /// True while the local model is in memory.
+    pub ready: std::sync::Arc<AtomicBool>,
 }
 pub fn launch(
     app: AppHandle,
@@ -39,20 +80,27 @@ pub fn launch(
     let mut vad = Vad::open(&root).map_err(|e| e.to_string())?;
     let model = crate::models::manage::path(&app)?;
     let lang = get(&db, "language");
-    let mut engine = Worker::configured(
-        &root,
-        model.exists().then_some(model.as_path()),
-        if !model.exists() {
-            "en"
-        } else if lang.is_empty() {
-            "auto"
-        } else {
-            &lang
-        },
-        model.exists() && get(&db, "translate") == "on",
-    )
-    .map_err(|e| e.to_string())?;
-    let _ = app.emit("backend", if engine.2 { "Vulkan" } else { "CPU" });
+    let custom = model.exists().then(|| model.clone());
+    let speak = if custom.is_none() {
+        "en".to_string()
+    } else if lang.is_empty() {
+        "auto".to_string()
+    } else {
+        lang
+    };
+    let translate = custom.is_some() && get(&db, "translate") == "on";
+    let ready = std::sync::Arc::new(AtomicBool::new(false));
+    let mut engine = OnDemand {
+        value: None,
+        load: Box::new(move || {
+            Worker::configured(&root, custom.as_deref(), &speak, translate)
+                .map_err(|e| e.to_string())
+        }),
+        ready: ready.clone(),
+    };
+    // Load once at startup so a broken installation is reported straight away.
+    let gpu = engine.get()?.2;
+    let _ = app.emit("backend", if gpu { "Vulkan" } else { "CPU" });
     let (tx, rx) = sync_channel(4);
     let busy = std::sync::Arc::new(AtomicBool::new(false));
     let processing = busy.clone();
@@ -61,7 +109,15 @@ pub fn launch(
         let mut snapshot = None;
         let mut prefix = String::new();
         let mut symbols = Vec::new();
-        for job in rx {
+        loop {
+            let job = match rx.recv_timeout(IDLE) {
+                Ok(job) => job,
+                Err(RecvTimeoutError::Timeout) => {
+                    engine.unload();
+                    continue;
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+            };
             if !flag.load(Ordering::Acquire) {
                 break;
             }
@@ -70,14 +126,23 @@ pub fn launch(
                     prefix.clear();
                     let dictionary = rows(&db, "dictionary").unwrap_or_default();
                     let corrections = rows(&db, "aliases").unwrap_or_default();
-                    engine.set_vocabulary(
-                        dictionary.into_iter().map(|(k, _)| k).chain(
-                            corrections
-                                .into_iter()
-                                .map(|(_, v)| v)
-                                .filter(|v| v.split_whitespace().count() <= 4),
-                        ),
+                    let terms = dictionary.into_iter().map(|(k, _)| k).chain(
+                        corrections
+                            .into_iter()
+                            .map(|(_, v)| v)
+                            .filter(|v| v.split_whitespace().count() <= 4),
                     );
+                    // Reload while the user is still speaking. Cloud recognition needs no model.
+                    let private = policy(&db, &format!("{} {}", t.executable, t.title))
+                        .is_ok_and(|p| p.local);
+                    if private || get(&db, "stt") == "local" {
+                        match engine.get() {
+                            Ok(worker) => worker.set_vocabulary(terms),
+                            Err(e) => {
+                                let _ = app.emit("phase", e);
+                            }
+                        }
+                    }
                     symbols.clear();
                     if matches!(
                         t.executable.to_lowercase().as_str(),
@@ -95,7 +160,7 @@ pub fn launch(
                 }
                 Job::Segment(pcm) => {
                     if snapshot.is_some() {
-                        match phrase(&mut vad, &mut engine, &pcm) {
+                        match engine.get().and_then(|w| phrase(&mut vad, w, &pcm)) {
                             Ok(text) => {
                                 prefix.push_str(&text);
                                 prefix.push(' ');
@@ -109,7 +174,10 @@ pub fn launch(
                     if snapshot.is_none() || processing.load(Ordering::Acquire) {
                         continue;
                     }
-                    if let Ok(s) = engine.decode(&pcm) {
+                    let Some(worker) = engine.value.as_mut() else {
+                        continue;
+                    };
+                    if let Ok(s) = worker.decode(&pcm) {
                         if !processing.load(Ordering::Acquire) {
                             let _ = app.emit("preview", format!("{prefix}{s}"));
                         }
@@ -160,7 +228,7 @@ pub fn launch(
                         } else if speech.is_empty() {
                             String::new()
                         } else {
-                            engine.decode(&speech).map_err(|e| e.to_string())?
+                            engine.get()?.decode(&speech).map_err(|e| e.to_string())?
                         };
                         let original = format!("{prefix}{words}");
                         let words = if policy.style == "raw" {
@@ -242,7 +310,7 @@ pub fn launch(
             }
         }
     });
-    Ok(Live { tx, busy })
+    Ok(Live { tx, busy, ready })
 }
 
 pub fn boundary(pcm: &[i16]) -> bool {

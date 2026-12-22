@@ -76,6 +76,7 @@ fn run(app: &AppHandle, flag: &Arc<AtomicBool>) -> Result<(), String> {
     let mut offset = 0;
     let mut last = 0;
     let mut waiting = false;
+    let mut watched = false;
 
     let mut device: Option<Capture> = None;
     let mut level = 0.0_f32;
@@ -154,6 +155,10 @@ fn run(app: &AppHandle, flag: &Arc<AtomicBool>) -> Result<(), String> {
                     }
                     device.as_mut().unwrap().buffer.start();
                     active = true;
+                    // Previews only appear in the main window, so skip that work when it is away.
+                    watched = app.get_webview_window("main").is_some_and(|w| {
+                        w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false)
+                    });
 
                     native::show(&hud)?;
                     let _ = app.emit(
@@ -219,6 +224,8 @@ fn run(app: &AppHandle, flag: &Arc<AtomicBool>) -> Result<(), String> {
             }
             if local
                 && previews
+                && watched
+                && live.ready.load(Ordering::Acquire)
                 && pcm.len() >= last + 6400
                 && pcm.len() < 160000
                 && pcm[pcm.len() - 3200..]
@@ -231,7 +238,12 @@ fn run(app: &AppHandle, flag: &Arc<AtomicBool>) -> Result<(), String> {
             let _ = hud.emit("level", level);
             level = 0.;
         }
-        std::thread::sleep(Duration::from_millis(5));
+        // Poll quickly only while a gesture is in progress. Key presses wake the wait at once.
+        native::wait(Duration::from_millis(if active || gesture.pending() {
+            5
+        } else {
+            500
+        }));
     }
     Ok(())
 }

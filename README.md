@@ -6,11 +6,15 @@ The desktop app combines Tauri 2, Rust, React 19 and SQLite. It includes per-app
 
 For a first build, follow [Build from source](#build-from-source). See [verification and limitations](VERIFICATION.md) for test results and known gaps.
 
+## License
+
+Riko Flow is released under the [MIT License](LICENSE). Bundled third-party components keep their own licenses, listed in src-tauri/resources.
+
 ## Open the portable build
 
 Keep the executable, WebView2Loader.dll and resources directory together. Launch Riko Flow.exe. WebView2 and the Microsoft Visual C++ x64 runtime must be available. The portable build uses Cargo's development profile and embeds the production React assets. It is unsigned.
 
-1. Open Riko Flow and wait for **Ready**. The shortcut is enabled automatically after engine warm-up. No microphone input is opened while idle.
+1. Open Riko Flow and wait for **Ready**. The shortcut is enabled automatically after engine warm-up. No microphone input is opened while idle. After two idle minutes the speech model is unloaded to free memory and reloads on the next press, so that first result takes a moment longer.
 2. Click an editable field, hold Ctrl + Win, wait for the small dark blue waveform, and speak. Release either key to hide the waveform immediately. Release both keys to allow insertion into the original field. Processing continues in the background. Check the main window for errors. Riko Flow previews text in its own window. Double-tapping never starts hands-free recording.
 3. Choose Pause shortcut to suspend dictation. Closing the main window keeps Riko Flow in the system tray. Left-click its icon or reopen from Start to restore the window. Right-click its icon and choose Quit Riko Flow to exit.
 

@@ -12,6 +12,10 @@ pub struct Gesture {
     holding: bool,
 }
 impl Gesture {
+    /// A chord is down but the grace period has not elapsed yet.
+    pub fn pending(&self) -> bool {
+        self.down.is_some() && !self.holding
+    }
     pub fn poll(&mut self, now: u64) -> Option<Action> {
         // Allow Ctrl + Win + another key to pass through before opening the mic.
         if !self.holding && self.down.is_some_and(|t| now.saturating_sub(t) >= 120) {
@@ -71,6 +75,17 @@ mod tests {
             assert_eq!(g.edge(Chord, false, start + 201), Some(Finish));
             assert_eq!(g.poll(start + 250), None);
         }
+    }
+    #[test]
+    fn pending_only_during_grace_period() {
+        let mut g = Gesture::default();
+        assert!(!g.pending());
+        g.edge(Chord, true, 0);
+        assert!(g.pending());
+        g.poll(120);
+        assert!(!g.pending());
+        g.edge(Chord, false, 400);
+        assert!(!g.pending());
     }
     #[test]
     fn extra_key_cancels() {

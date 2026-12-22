@@ -26,18 +26,20 @@ export function Hud(){
  const waveform=useRef<HTMLCanvasElement>(null)
  useEffect(()=>{
  let rms=0,frame=0
+ const wake=()=>{if(!frame)frame=requestAnimationFrame(draw)}
  const levels:number[]=Array(5).fill(0)
- const l=listen<number>('level',e=>{rms=Math.min(1,Math.sqrt(e.payload*6))})
+ const l=listen<number>('level',e=>{rms=Math.min(1,Math.sqrt(e.payload*6));wake()})
  const fault=listen<string>('fault',e=>setPhase('!'+e.payload))
- const p=listen<string>('phase',e=>{levels.fill(0);rms=0;setPhase(e.payload)})
+ const p=listen<string>('phase',e=>{levels.fill(0);rms=0;setPhase(e.payload);wake()})
  const ctx=waveform.current!.getContext('2d')!
  function draw(){
  levels.shift();levels.push(rms);rms*=.88
  ctx.clearRect(0,0,40,20);ctx.fillStyle='#acccff'
  levels.forEach((v,i)=>{const h=[4,8,12,8,4][i]!+v*8;ctx.beginPath();ctx.roundRect(2+i*8,10-h/2,4,h,2);ctx.fill()})
- frame=requestAnimationFrame(draw)
+ // Stop once the bars are flat. A hidden window must not redraw 60 times a second.
+ frame=rms>.01||levels.some(v=>v>.01)?requestAnimationFrame(draw):0
  }
- draw()
+ wake()
  return ()=>{cancelAnimationFrame(frame);void fault.then(f=>f());void l.then(f=>f());void p.then(f=>f())}
  },[])
  const error=phase.startsWith('!')
