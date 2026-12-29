@@ -75,7 +75,6 @@ fn run(app: &AppHandle, flag: &Arc<AtomicBool>) -> Result<(), String> {
     let mut origin = None;
     let mut offset = 0;
     let mut last = 0;
-    let mut waiting = false;
 
     let mut device: Option<Capture> = None;
     let mut level = 0.0_f32;
@@ -97,9 +96,7 @@ fn run(app: &AppHandle, flag: &Arc<AtomicBool>) -> Result<(), String> {
         if active {
             hook.reconcile();
         }
-        if waiting && !live.busy.load(Ordering::Acquire) {
-            waiting = false;
-        }
+
         for event in rx.try_iter().map(Some).chain(std::iter::once(None)) {
             let (action, at) = if let Some((key, down, at)) = event {
                 (
@@ -118,7 +115,8 @@ fn run(app: &AppHandle, flag: &Arc<AtomicBool>) -> Result<(), String> {
             };
             match action {
                 Some(Action::Start(mode)) => {
-                    if waiting {
+                    if live.pending.load(Ordering::Acquire) >= 2 {
+                        let _ = app.emit("phase", "Finishing previous dictations. Please wait.");
                         gesture = Gesture::default();
                         continue;
                     }
@@ -135,9 +133,12 @@ fn run(app: &AppHandle, flag: &Arc<AtomicBool>) -> Result<(), String> {
                     }
                     local = policy.local || crate::db::store::get(&db, "stt") == "local";
                     origin = Some(t.clone());
-                    live.tx
-                        .try_send(Job::Start(mode, t))
-                        .map_err(|_| "Engine busy")?;
+                    if live.tx.try_send(Job::Start(mode, t)).is_err() {
+                        gesture = Gesture::default();
+                        let _ = app.emit("phase", "Speech queue full. Please repeat.");
+                        continue;
+                    }
+                    level = 0.;
                     offset = 0;
                     last = 8000;
                     let _ = app.emit("preview", "");
@@ -179,16 +180,18 @@ fn run(app: &AppHandle, flag: &Arc<AtomicBool>) -> Result<(), String> {
                     if !active {
                         continue;
                     }
-                    let capture = device.take();
+                    let capture = device.take().map(|mic| (mic.queued(), mic));
                     native::hide(&hud)?;
                     active = false;
-                    if let Some(take) = capture.map(Capture::finish).transpose()?.flatten() {
+                    if let Some(take) = capture
+                        .map(|(queued, mic)| mic.finish(queued))
+                        .transpose()?
+                        .flatten()
+                    {
                         let _ = app.emit("phase", "Processing");
-                        waiting = true;
-                        live.busy.store(true, Ordering::Release);
-                        live.tx
-                            .try_send(Job::End(take.0[offset..].into(), at))
-                            .map_err(|_| "Engine busy")?;
+                        if let Err(message) = live.finish(take.0[offset..].into(), at) {
+                            let _ = app.emit("phase", message);
+                        }
                     }
                 }
                 None => (),
@@ -224,7 +227,7 @@ fn run(app: &AppHandle, flag: &Arc<AtomicBool>) -> Result<(), String> {
                 && pcm[pcm.len() - 3200..]
                     .iter()
                     .any(|s| s.unsigned_abs() > 200)
-                && live.tx.try_send(Job::Preview(pcm.to_vec())).is_ok()
+                && live.preview(pcm)
             {
                 last = pcm.len();
             }
@@ -370,7 +373,7 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 if seq != unsafe { GetClipboardSequenceNumber() } {
                     return Err("Clipboard changed".into());
                 }
-                let report=format!("100 words | Vulkan {} | recognition {recognition:?} | injection returned {queued:?} | entire text observed {observed:?} | uppercase edit and clipboard verified",engine.2);
+                let report=format!("100 words | Vulkan {} | recognition {recognition:?} | injection returned {queued:?} | entire text observed {observed:?} | uppercase edit and clipboard verified",engine.gpu);
                 eprintln!("{report}");
                 if let Some(path) = std::env::var_os("RIKO_TEST_REPORT") {
                     std::fs::write(path, report).map_err(|e| e.to_string())?;

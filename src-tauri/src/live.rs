@@ -14,7 +14,7 @@ use crate::{
 use std::{
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::{sync_channel, SyncSender},
     },
     time::Instant,
@@ -28,7 +28,30 @@ pub enum Job {
 }
 pub struct Live {
     pub tx: SyncSender<Job>,
-    pub busy: std::sync::Arc<AtomicBool>,
+    pub pending: std::sync::Arc<AtomicUsize>,
+    preview_pending: std::sync::Arc<AtomicBool>,
+}
+impl Live {
+    // A stale preview must never displace the final audio on a slow machine.
+    pub fn preview(&self, pcm: &[i16]) -> bool {
+        if self.pending.load(Ordering::Acquire) != 0
+            || self.preview_pending.swap(true, Ordering::AcqRel)
+        {
+            return false;
+        }
+        if self.tx.try_send(Job::Preview(pcm.to_vec())).is_err() {
+            self.preview_pending.store(false, Ordering::Release);
+            return false;
+        }
+        true
+    }
+    pub fn finish(&self, pcm: Box<[i16]>, at: Instant) -> Result<(), String> {
+        self.pending.fetch_add(1, Ordering::AcqRel);
+        self.tx.try_send(Job::End(pcm, at)).map_err(|_| {
+            self.pending.fetch_sub(1, Ordering::AcqRel);
+            "Engine busy. Please repeat.".to_string()
+        })
+    }
 }
 pub fn launch(
     app: AppHandle,
@@ -52,10 +75,12 @@ pub fn launch(
         model.exists() && get(&db, "translate") == "on",
     )
     .map_err(|e| e.to_string())?;
-    let _ = app.emit("backend", if engine.2 { "Vulkan" } else { "CPU" });
-    let (tx, rx) = sync_channel(4);
-    let busy = std::sync::Arc::new(AtomicBool::new(false));
-    let processing = busy.clone();
+    let _ = app.emit("backend", if engine.gpu { "Vulkan" } else { "CPU" });
+    let (tx, rx) = sync_channel(8);
+    let pending = std::sync::Arc::new(AtomicUsize::new(0));
+    let processing = pending.clone();
+    let preview_pending = std::sync::Arc::new(AtomicBool::new(false));
+    let previewing = preview_pending.clone();
 
     std::thread::spawn(move || {
         let mut snapshot = None;
@@ -106,11 +131,12 @@ pub fn launch(
                     }
                 }
                 Job::Preview(pcm) => {
-                    if snapshot.is_none() || processing.load(Ordering::Acquire) {
+                    previewing.store(false, Ordering::Release);
+                    if snapshot.is_none() || processing.load(Ordering::Acquire) != 0 {
                         continue;
                     }
                     if let Ok(s) = engine.decode(&pcm) {
-                        if !processing.load(Ordering::Acquire) {
+                        if processing.load(Ordering::Acquire) == 0 {
                             let _ = app.emit("preview", format!("{prefix}{s}"));
                         }
                     }
@@ -239,12 +265,16 @@ pub fn launch(
                         Ok(format!("{} ms from release", at.elapsed().as_millis()))
                     })();
                     let _ = app.emit("complete", outcome.unwrap_or_else(|e| e));
-                    processing.store(false, Ordering::Release);
+                    processing.fetch_sub(1, Ordering::AcqRel);
                 }
             }
         }
     });
-    Ok(Live { tx, busy })
+    Ok(Live {
+        tx,
+        pending,
+        preview_pending,
+    })
 }
 
 pub fn boundary(pcm: &[i16]) -> bool {
@@ -259,4 +289,25 @@ pub fn phrase(vad: &mut Vad, w: &mut Worker, pcm: &[i16]) -> Result<String, Stri
         return Ok(String::new());
     }
     w.decode(&s).map_err(|e| e.to_string())
+}
+
+#[test]
+fn queue_reserves_final_audio() {
+    let (tx, rx) = sync_channel(3);
+    let live = Live {
+        tx,
+        pending: Default::default(),
+        preview_pending: Default::default(),
+    };
+    assert!(live.preview(&[1]));
+    assert!(!live.preview(&[2]));
+    for n in [3, 4] {
+        live.finish(vec![n].into(), Instant::now()).unwrap();
+    }
+    assert!(live.finish(vec![5].into(), Instant::now()).is_err());
+    assert_eq!(live.pending.load(Ordering::Acquire), 2);
+    assert!(matches!(rx.recv().unwrap(), Job::Preview(_)));
+    for n in [3, 4] {
+        assert!(matches!(rx.recv().unwrap(),Job::End(audio,_) if audio[0]==n));
+    }
 }

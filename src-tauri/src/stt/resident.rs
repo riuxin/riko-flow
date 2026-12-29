@@ -4,7 +4,13 @@ use std::{
     path::Path,
     process::{Child, ChildStdout, Command, Stdio},
 };
-pub struct Worker(Child, BufReader<ChildStdout>, pub bool, String);
+pub struct Worker {
+    child: Child,
+    out: BufReader<ChildStdout>,
+    pub gpu: bool,
+    prompt: String,
+    command: Command,
+}
 impl Worker {
     pub fn open(root: &Path) -> std::io::Result<Self> {
         Self::configured(root, None, "en", false)
@@ -17,7 +23,7 @@ impl Worker {
     ) -> std::io::Result<Self> {
         if std::env::var_os("RIKO_CPU").is_none() {
             if let Ok(mut gpu) = Self::spawn(&root.join("vulkan"), model, lang, translate) {
-                if gpu.decode(&[0; 20000]).is_ok() {
+                if gpu.request(&[0; 20000]).is_ok() {
                     return Ok(gpu);
                 }
             }
@@ -30,7 +36,8 @@ impl Worker {
         lang: &str,
         translate: bool,
     ) -> std::io::Result<Self> {
-        let mut child = Command::new(root.join("riko-worker.exe"))
+        let mut command = Command::new(root.join("riko-worker.exe"));
+        command
             .current_dir(root)
             .env("RIKO_MODEL", model.unwrap_or(Path::new("")))
             .env("RIKO_LANG", lang)
@@ -38,10 +45,19 @@ impl Worker {
             .creation_flags(0x08000000)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()?;
+            .stderr(Stdio::null());
+        Self::start(command, root.ends_with("vulkan"))
+    }
+    fn start(mut command: Command, gpu: bool) -> std::io::Result<Self> {
+        let mut child = command.spawn()?;
         let out = BufReader::new(child.stdout.take().unwrap());
-        let mut this = Self(child, out, root.ends_with("vulkan"), String::new());
+        let mut this = Self {
+            child,
+            out,
+            gpu,
+            prompt: String::new(),
+            command,
+        };
         if this.line()? != "ready" {
             return Err(std::io::Error::other("Whisper failed to start"));
         }
@@ -49,40 +65,125 @@ impl Worker {
     }
     fn line(&mut self) -> std::io::Result<String> {
         let mut s = String::new();
-        if self.1.read_line(&mut s)? == 0 {
-            return Err(std::io::Error::other("Whisper worker stopped"));
+        if self.out.read_line(&mut s)? == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "Whisper worker stopped",
+            ));
         }
         Ok(s.trim().to_string())
     }
 
     pub fn set_vocabulary(&mut self, terms: impl Iterator<Item = String>) {
-        self.3 = hint(terms);
+        self.prompt = hint(terms);
     }
     pub fn decode(&mut self, pcm: &[i16]) -> std::io::Result<String> {
+        if pcm.is_empty() || pcm.len() > 28_800_000 {
+            return Err(std::io::Error::other("Invalid audio length"));
+        }
+        let text = match self.request(pcm) {
+            Ok(text) => text,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::UnexpectedEof
+                ) || self.child.try_wait()?.is_some() =>
+            {
+                // Retry only transport failures, before any text has been dispatched.
+                let mut child = self.command.spawn()?;
+                self.out = BufReader::new(child.stdout.take().unwrap());
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+                self.child = child;
+                if self.line()? != "ready" {
+                    return Err(std::io::Error::other("Speech worker restart failed"));
+                }
+                self.request(pcm)?
+            }
+            Err(e) => return Err(e),
+        };
+        check_transcript(text, pcm.len())
+    }
+    fn request(&mut self, pcm: &[i16]) -> std::io::Result<String> {
         let mut b = Vec::with_capacity(pcm.len() * 4 + 4);
-        if !self.3.is_empty() {
-            b.extend((-(self.3.len() as i32)).to_le_bytes());
-            b.extend_from_slice(self.3.as_bytes());
+        if !self.prompt.is_empty() {
+            b.extend((-(self.prompt.len() as i32)).to_le_bytes());
+            b.extend_from_slice(self.prompt.as_bytes());
         }
         b.extend((pcm.len() as u32).to_le_bytes());
         for v in pcm {
             b.extend((*v as f32 / 32768.).to_le_bytes());
         }
-        self.0.stdin.as_mut().unwrap().write_all(&b)?;
-        let text = self.line()?;
-        if text.len() > 20
-            && text
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .windows(6)
-                .any(|w| w[..2] == w[2..4] && w[..2] == w[4..])
-        {
-            return Err(std::io::Error::other("Repeated speech detected"));
-        }
-        Ok(text)
+        self.child
+            .stdin
+            .as_mut()
+            .ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::BrokenPipe, "Speech worker input closed")
+            })?
+            .write_all(&b)?;
+        self.line()
     }
 }
 
+// Compare words independent of punctuation and case. Keep deliberate emphasis
+// when the audio is long enough to contain it. Never guess a repeated sentence.
+fn check_transcript(text: String, samples: usize) -> std::io::Result<String> {
+    let words: Vec<_> = text
+        .split_whitespace()
+        .map(|w| {
+            w.chars()
+                .filter(|c| c.is_alphanumeric())
+                .flat_map(char::to_lowercase)
+                .collect::<String>()
+        })
+        .filter(|s| !s.is_empty())
+        .collect();
+    let unclear = || std::io::Error::other("Unclear or looping speech. Please repeat.");
+    if words.is_empty() {
+        return Err(unclear());
+    }
+    if samples < 16_000 && words.len() >= 3 && words.iter().all(|w| w == &words[0]) {
+        return Ok(text
+            .split_whitespace()
+            .find(|w| w.chars().any(char::is_alphanumeric))
+            .ok_or_else(unclear)?
+            .to_owned());
+    }
+    if samples < 16_000 && words.len() > 2 + samples / 2000 {
+        return Err(unclear());
+    }
+    for width in 1..=16 {
+        let copies = if width == 1 { 5 } else { 3 };
+        if words
+            .windows(width * copies)
+            .any(|part| part[width..] == part[..part.len() - width])
+        {
+            return Err(unclear());
+        }
+    }
+    Ok(text)
+}
+
+#[test]
+fn suppress_decoder_loops() {
+    for n in 3..=10 {
+        assert_eq!(
+            check_transcript("Hello. ".repeat(n), 5400).unwrap(),
+            "Hello."
+        );
+    }
+    assert!(check_transcript("All tasks are finished. ".repeat(8), 11000).is_err());
+    assert!(check_transcript("Go home! go home, GO HOME.".into(), 22000).is_err());
+    assert!(check_transcript("...".into(), 4000).is_err());
+    assert_eq!(
+        check_transcript("No, no!".into(), 11000).unwrap(),
+        "No, no!"
+    );
+    assert_eq!(
+        check_transcript("Go go go".into(), 20000).unwrap(),
+        "Go go go"
+    );
+}
 fn hint(terms: impl Iterator<Item = String>) -> String {
     let mut seen = std::collections::HashSet::new();
     let mut result = String::new();
@@ -121,8 +222,8 @@ fn personal_hints() {
 }
 impl Drop for Worker {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 #[test]
@@ -208,5 +309,45 @@ fn hundred_words() {
             text
         );
         assert!(*row.last().unwrap() <= 5);
+    }
+}
+
+#[test]
+fn single_words_and_worker_recovery() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources");
+    let mut vad = crate::audio::vad::Vad::open(&root).unwrap();
+    let mut w = Worker::open(&root).unwrap();
+    w.set_vocabulary(["Unrelated term".to_string()].into_iter());
+    for expected in ["hello", "go", "stop"] {
+        let bytes = std::fs::read(
+            root.parent()
+                .unwrap()
+                .join(format!("tests/word-{expected}.wav")),
+        )
+        .unwrap();
+        let raw: Vec<_> = bytes[46..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| i16::from_le_bytes(*b))
+            .collect();
+        let a = raw
+            .iter()
+            .position(|s| s.unsigned_abs() > 130)
+            .unwrap()
+            .saturating_sub(300);
+        let b = raw.iter().rposition(|s| s.unsigned_abs() > 130).unwrap() + 160;
+        let pcm = vad.trim(&raw[a..b]).unwrap();
+        assert!(!pcm.is_empty());
+        if expected == "go" {
+            w.child.kill().unwrap();
+            w.child.wait().unwrap();
+        }
+        let text = w.decode(&pcm).unwrap();
+        assert_eq!(
+            text.trim_matches(|c: char| !c.is_alphanumeric())
+                .to_lowercase(),
+            expected
+        );
     }
 }

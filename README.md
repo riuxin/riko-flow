@@ -14,6 +14,14 @@ Keep the executable, WebView2Loader.dll and resources directory together. Launch
 2. Click an editable field, hold Ctrl + Win, wait for the small dark blue waveform, and speak. Release either key to hide the waveform immediately. Release both keys to allow insertion into the original field. Processing continues in the background. Check the main window for errors. Riko Flow previews text in its own window. Double-tapping never starts hands-free recording.
 3. Choose Pause shortcut to suspend dictation. Closing the main window keeps Riko Flow in the system tray. Left-click its icon or reopen from Start to restore the window. Right-click its icon and choose Quit Riko Flow to exit.
 
+## Single words and consecutive holds
+
+Hold Ctrl + Win until the waveform appears. The shortcut now waits 50 ms before requesting the microphone. Windows audio startup takes additional time. Release either key to end capture. Very brief taps under 125 ms are discarded. Release both keys so the app can type.
+
+Local clips under 2.5 seconds use Whisper's internal timing to stop at word boundaries. Clips under 1.1 seconds omit the vocabulary prompt to reduce invented text. Dictionary spelling and alias cleanup still apply in normal style. A fallback check collapses short single-word loops and rejects suspicious repeated phrases. Intentional rapid repetition can also trigger that check.
+
+You can start another hold while one result is processing. Two pending results are the limit. If the previous result is ready while modifiers stay down for more than 750 ms, insertion can be blocked. Check the latest preview before retrying. A disconnected speech process gets one retry with the same audio before insertion.
+
 ## Personal vocabulary and fast dictation
 
 Each Windows account has its own vocabulary. Add names and terminology in Vocabulary or save a correction under Phonetic aliases. With history enabled, Teach alias also saves a correction. Select just the misheard words. Dictation reloads changes on each hold. Local Whisper gets a short hint from dictionary entries and correction targets of up to four words, with a 320-byte budget. Aliases still apply during cleanup even when they do not fit the hint. Raw style skips those replacements. The model weights stay unchanged.

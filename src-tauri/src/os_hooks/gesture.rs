@@ -14,7 +14,7 @@ pub struct Gesture {
 impl Gesture {
     pub fn poll(&mut self, now: u64) -> Option<Action> {
         // Allow Ctrl + Win + another key to pass through before opening the mic.
-        if !self.holding && self.down.is_some_and(|t| now.saturating_sub(t) >= 120) {
+        if !self.holding && self.down.is_some_and(|t| now.saturating_sub(t) >= 50) {
             self.holding = true;
             return Some(Action::Start(Mode::Hold));
         }
@@ -33,7 +33,7 @@ impl Gesture {
         if !std::mem::take(&mut self.holding) {
             return None;
         }
-        Some(if now.saturating_sub(start) >= 200 {
+        Some(if now.saturating_sub(start) >= 125 {
             Action::Finish
         } else {
             Action::Cancel
@@ -57,10 +57,22 @@ mod tests {
     fn hold_and_release() {
         let mut g = Gesture::default();
         assert_eq!(g.edge(Chord, true, 100), None);
-        assert_eq!(g.poll(219), None);
-        assert_eq!(g.poll(220), Some(Start(Hold)));
+        assert_eq!(g.poll(149), None);
+        assert_eq!(g.poll(150), Some(Start(Hold)));
         assert_eq!(g.poll(260), None);
         assert_eq!(g.edge(Chord, false, 300), Some(Finish));
+    }
+    #[test]
+    fn quick_words_and_accidental_taps() {
+        let mut g = Gesture::default();
+        for start in (0..5000).step_by(250) {
+            assert_eq!(g.edge(Chord, true, start), None);
+            assert_eq!(g.poll(start + 50), Some(Start(Hold)));
+            assert_eq!(g.edge(Chord, false, start + 180), Some(Finish));
+        }
+        g.edge(Chord, true, 6000);
+        assert_eq!(g.poll(6050), Some(Start(Hold)));
+        assert_eq!(g.edge(Chord, false, 6090), Some(Cancel));
     }
     #[test]
     fn repeated_holds_always_finish() {

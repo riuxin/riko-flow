@@ -113,9 +113,12 @@ impl Capture {
             buffer: Buffer::default(),
         })
     }
-    pub fn finish(mut self) -> Result<Option<Speech>, String> {
+    pub fn queued(&self) -> usize {
+        self.rx.slots()
+    }
+    pub fn finish(mut self, queued: usize) -> Result<Option<Speech>, String> {
         // Bound the drain to audio already queued at release.
-        let queued = self.rx.slots();
+
         self.drain_samples(queued)?;
         // Recover the denoiser's delayed frame and any unfinished frame.
         for frame in [&self.previous[..], &self.frame[..self.pos]] {
