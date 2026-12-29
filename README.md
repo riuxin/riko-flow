@@ -18,7 +18,7 @@ Keep the executable, WebView2Loader.dll and resources directory together. Launch
 
 Hold Ctrl + Win until the waveform appears. The shortcut now waits 50 ms before requesting the microphone. Windows audio startup takes additional time. Release either key to end capture. Very brief taps under 125 ms are discarded. Release both keys so the app can type.
 
-Local clips under 2.5 seconds use Whisper's internal timing to stop at word boundaries. Clips under 1.1 seconds omit the vocabulary prompt to reduce invented text. Dictionary spelling and alias cleanup still apply in normal style. A fallback check collapses short single-word loops and rejects suspicious repeated phrases. Intentional rapid repetition can also trigger that check.
+Local clips under 2.5 seconds use Whisper's internal timing to stop at word boundaries. Clips under 1.1 seconds omit the vocabulary prompt to reduce invented text. Dictionary spelling and alias cleanup still apply in normal style. For clips under two seconds that produce two identical words, Riko Flow checks the same audio again with a short leading silence and no vocabulary prompt. This adds a second decoding pass only for suspected pairs. A fallback check collapses short single-word loops and rejects suspicious repeated phrases. Intentional rapid repetition can also trigger that check.
 
 You can start another hold while one result is processing. Two pending results are the limit. If the previous result is ready while modifiers stay down for more than 750 ms, insertion can be blocked. Check the latest preview before retrying. A disconnected speech process gets one retry with the same audio before insertion.
 

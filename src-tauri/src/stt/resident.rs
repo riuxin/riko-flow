@@ -23,7 +23,7 @@ impl Worker {
     ) -> std::io::Result<Self> {
         if std::env::var_os("RIKO_CPU").is_none() {
             if let Ok(mut gpu) = Self::spawn(&root.join("vulkan"), model, lang, translate) {
-                if gpu.request(&[0; 20000]).is_ok() {
+                if gpu.request(&[0; 20000], false).is_ok() {
                     return Ok(gpu);
                 }
             }
@@ -81,7 +81,7 @@ impl Worker {
         if pcm.is_empty() || pcm.len() > 28_800_000 {
             return Err(std::io::Error::other("Invalid audio length"));
         }
-        let text = match self.request(pcm) {
+        let text = match self.request(pcm, true) {
             Ok(text) => text,
             Err(e)
                 if matches!(
@@ -98,15 +98,19 @@ impl Worker {
                 if self.line()? != "ready" {
                     return Err(std::io::Error::other("Speech worker restart failed"));
                 }
-                self.request(pcm)?
+                self.request(pcm, true)?
             }
             Err(e) => return Err(e),
         };
-        check_transcript(text, pcm.len())
+        let text = check_transcript(text, pcm.len())?;
+        if pcm.len() < 32000 {
+            return verify_pair(text, pcm, |audio| self.request(audio, false));
+        }
+        Ok(text)
     }
-    fn request(&mut self, pcm: &[i16]) -> std::io::Result<String> {
+    fn request(&mut self, pcm: &[i16], use_hint: bool) -> std::io::Result<String> {
         let mut b = Vec::with_capacity(pcm.len() * 4 + 4);
-        if !self.prompt.is_empty() {
+        if use_hint && !self.prompt.is_empty() {
             b.extend((-(self.prompt.len() as i32)).to_le_bytes());
             b.extend_from_slice(self.prompt.as_bytes());
         }
@@ -122,6 +126,84 @@ impl Worker {
             })?
             .write_all(&b)?;
         self.line()
+    }
+}
+
+// A two-word echo can also be deliberate. Verify only ambiguous pairs
+// with a different audio alignment, no prompt, and no new mic input.
+fn verify_pair(
+    text: String,
+    pcm: &[i16],
+    retry: impl FnOnce(&[i16]) -> std::io::Result<String>,
+) -> std::io::Result<String> {
+    let mut tokens = text.split_whitespace();
+    let (Some(first), Some(second), None) = (tokens.next(), tokens.next(), tokens.next()) else {
+        return Ok(text);
+    };
+    let normalize = |token: &str| {
+        token
+            .trim_matches(|c: char| !c.is_alphanumeric())
+            .to_lowercase()
+    };
+    let word = normalize(first);
+    if word.is_empty() || word != normalize(second) {
+        return Ok(text);
+    }
+    let mut shifted = Vec::with_capacity(pcm.len() + 4800);
+    shifted.resize(4800, 0);
+    shifted.extend_from_slice(pcm);
+    let again = retry(&shifted)?;
+    let mut confirm = again.split_whitespace().map(normalize);
+    if confirm.next().as_deref() == Some(word.as_str()) {
+        match confirm.next() {
+            None => return Ok(again),
+            Some(next)
+                if next == word
+                    && confirm.next().is_none()
+                    && (pcm.len() >= 5600 || word.chars().count() < 4) =>
+            {
+                return Ok(text)
+            }
+            _ => {}
+        }
+    }
+    // If the retry loops or disagrees, prefer one copy for a short clip.
+    if pcm.len() < 16000 {
+        return Ok(first.trim_end_matches([',', ';', ':']).to_string());
+    }
+    Ok(text)
+}
+#[test]
+fn check_two_word_echo() {
+    let short = [0; 5400];
+    for input in ["Hello hello,", "Hello, hello.", "Hello! HELLO!"] {
+        let result = verify_pair(input.into(), &short, |audio| {
+            assert_eq!(audio.len(), 10200);
+            Ok("Hello.".into())
+        })
+        .unwrap();
+        assert_eq!(result, "Hello.");
+    }
+    assert_eq!(
+        verify_pair("Hello, hello.".into(), &[0; 8200], |_| Ok(
+            "hello hello".into()
+        ))
+        .unwrap(),
+        "Hello, hello."
+    );
+    assert_eq!(
+        verify_pair("Hello hello".into(), &short, |_| Ok("Hello. ".repeat(8))).unwrap(),
+        "Hello"
+    );
+    assert_eq!(
+        verify_pair("Hello hello".into(), &short, |_| Ok("Hello hello".into())).unwrap(),
+        "Hello"
+    );
+    for input in ["Hello.", "Good morning.", "That that works."] {
+        assert_eq!(
+            verify_pair(input.into(), &short, |_| panic!("unexpected retry")).unwrap(),
+            input
+        );
     }
 }
 
