@@ -62,7 +62,20 @@ pub fn arm(app: AppHandle, control: tauri::State<Control>, enabled: bool) -> Res
     Ok(())
 }
 fn run(app: &AppHandle, flag: &Arc<AtomicBool>) -> Result<(), String> {
-    let hud = app.get_webview_window("hud").ok_or("Missing HUD")?;
+    // The main WebView can request arming before Tauri registers the overlay.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let hud = loop {
+        if !flag.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        if let Some(window) = app.get_webview_window("hud") {
+            break window;
+        }
+        if Instant::now() >= deadline {
+            return Err("Overlay unavailable. Enable the shortcut again.".into());
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    };
     let root = app
         .path()
         .resource_dir()

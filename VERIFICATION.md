@@ -2,6 +2,10 @@
 
 This is a development build. It is not a release certification.
 
+## English preferences
+
+The local Turbo Vulkan worker recognized Delhi Metro and Connaught Place, Los Angeles and Santa Monica, and Paddington and Leicester Square in three synthetic sentences with the matching regional hints. Fast and Careful both returned the expected words, allowing case differences. These fixtures used one US English SAPI voice. This checks terms, not real-world accent accuracy. No paid transcription service was used.
+
 ## Single-word regression
 
 A Windows SAPI voice at rate +3 generated 16 separate English words at 16 kHz. Clips were cut close to the active audio, leaving 192 to 421 ms per clip. The original Turbo Vulkan worker repeated all 16 words with a generic vocabulary hint. With internal timestamps enabled, the new worker returned zero loops across both the tight cut and a second pass with 450 ms extra silence per clip.
@@ -18,8 +22,8 @@ Windows SAPI generated hundred.wav from hundred.txt with 16 kHz mono PCM. The re
 
 | Latest CPU regression suite | Final processing | Normalized word errors |
 | --- | --- | --- |
-| Original trailing pause | 16.3, 15.1, 14.8 ms | 0 / 100 each |
-| Trailing silence removed | 642.0, 763.5, 779.5 ms | 0 / 100 each |
+| Original trailing pause | 11.3, 15.6, 13.1 ms | 0 / 100 each |
+| Trailing silence removed | 852.9, 1268.2, 1308.5 ms | 0 / 100 each |
 
 A previous immediate-stop run measured 127–184 ms. Results vary with load. Word error rate uses edit distance after lowercasing and trimming punctuation from word boundaries. One synthesized voice cannot establish general accuracy.
 
@@ -41,7 +45,7 @@ The Windows HUD regression test simulated three releases and checked the native 
 
 ## Coverage and gaps
 
-- Strict TypeScript and Vite production build, Clippy with warnings denied, 28 Rust tests passed. The overlay foreground check and in-app input benchmark were run on a previous build. The GNU linker emitted a duplicate manifest warning.
+- Strict TypeScript and Vite production build, Clippy with warnings denied, 31 Rust tests passed. The overlay foreground check and in-app input benchmark were run on a previous build. The GNU linker emitted a duplicate manifest warning.
 - No live microphone, loopback meeting, paid API, Ollama, optional Turbo download, extended memory soak, Bluetooth disconnect, physical suspend or elevated-editor test was performed.
 - The app uses only Ctrl + Win with automatic shortcut registration and on-demand microphone capture. It lacks the full onboarding wizard, configurable shortcuts, global undo and restyle, history audio replay, provider price estimates and per-stage charts. The Rust undo helper requires a matching selection.
 - Local cleanup uses limited rules. Cloud cleanup is optional. The meeting summary is extractive and action owners are not independently inferred. Local meetings use the bundled English model. The local worker uses prompt hints on clips of at least 1.1 seconds. Project hints come from modified and untracked Git files.

@@ -65,7 +65,22 @@ function App(){
  {mean>0&&<article><h2>Recent latency</h2><div className="bars">{items.slice(0,40).reverse().map(i=><i key={i.id} title={i.ms+' ms'} style={{height:Math.max(3,70*i.ms/Math.max(...items.map(x=>x.ms)))}}/>)}</div></article>}</div>
  {page===1&&<Archive group="history"/>}
  {page===2&&<><article>{select('retention','Save transcripts and meetings locally',['off','on'])}<p>Off prevents new entries. Existing records stay on this device.</p></article><Collection group="privacy_rules" title="Privacy rules" hint="Match part of an executable or title. Private forces offline processing and skips history. Deny blocks capture." options={['private','deny','local','no log']}/><Collection group="app_profiles" title="Writing style" hint="Longer matches take priority. Professional and code styles guide AI cleanup." options={['casual','professional','code','raw']}/></>}
- {page===3&&<><Collection group="dictionary" title="Dictionary" hint="Your names and terms guide local and cloud recognition. Changes apply on the next hold."/><Collection group="aliases" title="Phonetic aliases" hint="Teach your preferred wording. Short corrections also guide local recognition."/><Collection group="snippets" title="Voice snippets" hint="Speak the trigger by itself. Templates support {{date}} and {{clipboard}}."/></>}
+ {page===3&&<><article>
+ <h2>English speech</h2>
+ <p>Choose vocabulary for your English accent. Mixed English includes Delhi, Los Angeles and London. Your own terms take priority.</p>
+ <label className="row">Regional vocabulary<select value={prefs.english_region??'Mixed English'} onChange={e=>pref('english_region',e.target.value)}>
+ <option value="Mixed English">Mixed English</option>
+ <option value="Indian English">India · Delhi</option>
+ <option value="American English">United States · Los Angeles</option>
+ <option value="British English">Britain · London</option>
+ <option value="Personal only">Personal only</option>
+ </select></label>
+ {select('english_spelling','Spelling',['As recognised','India','US','UK'])}
+ {select('punctuation','Sentence punctuation',['Commas only','Final period','Original'])}
+ {select('speech_search','Local recognition',['Fast','Careful'])}
+ <p>Careful compares more possible phrases and can take longer. Changes apply on the next hold. Code and raw styles keep their punctuation.</p>
+ {model&&!/^en([-_]|$)/i.test(prefs.language??'')&&<p>Set the language to en in Engines to use English preferences. Pause and re-enable the shortcut after changing language.</p>}
+ </article><Collection group="dictionary" title="Dictionary" hint="Your names and terms guide local and cloud recognition. Changes apply on the next hold."/><Collection group="aliases" title="Phonetic aliases" hint="Teach your preferred wording. Short corrections also guide local recognition."/><Collection group="snippets" title="Voice snippets" hint="Speak the trigger by itself. Templates support {{date}} and {{clipboard}}."/></>}
  {page===4&&<><article><h2>Local meeting notes</h2><p>Captures the default mic and speaker output. Get permission from everyone first. History is {prefs.retention??'off'}.</p>
  <button className="primary mt-4" disabled={state==='Finishing…'} onClick={()=>{const start=!state;record(start?'Starting…':'Finishing…');invoke('meeting',{start}).catch(e=>{record('');alertError(e)})}}>{state?state+' · Stop':'Start recording'}</button>
  {notes&&<><pre className="my-5">{notes}</pre><div className="flex gap-3"><button onClick={()=>copy(notes)}>Copy</button><button onClick={()=>exportMd(notes)}>Export .md</button></div></>}</article><Archive group="meetings"/></>}

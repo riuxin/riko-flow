@@ -1,6 +1,7 @@
 pub mod audio;
 pub mod context;
 pub mod db;
+mod english;
 pub mod injector;
 pub mod llm;
 pub mod meetings;

@@ -1,3 +1,4 @@
+use crate::english::{self, Region};
 use crate::{
     audio::vad::Vad,
     context::windows_reader::{inspect, target},
@@ -70,7 +71,7 @@ pub fn launch(
         } else if lang.is_empty() {
             "auto"
         } else {
-            &lang
+            english::language(&lang)
         },
         model.exists() && get(&db, "translate") == "on",
     )
@@ -84,6 +85,8 @@ pub fn launch(
 
     std::thread::spawn(move || {
         let mut snapshot = None;
+        let mut region = Region::Off;
+        let mut is_english = false;
         let mut prefix = String::new();
         let mut symbols = Vec::new();
         for job in rx {
@@ -93,15 +96,28 @@ pub fn launch(
             match job {
                 Job::Start(mode, t) => {
                     prefix.clear();
+                    let lang_setting = get(&db, "language");
+                    let spoken = if !model.exists() && get(&db, "stt") == "local" {
+                        "en"
+                    } else {
+                        lang_setting.as_str()
+                    };
+                    is_english = english::language(spoken) == "en";
+                    region = Region::select(&get(&db, "english_region"), spoken);
+                    engine.careful = get(&db, "speech_search") == "Careful";
                     let dictionary = rows(&db, "dictionary").unwrap_or_default();
                     let corrections = rows(&db, "aliases").unwrap_or_default();
                     engine.set_vocabulary(
-                        dictionary.into_iter().map(|(k, _)| k).chain(
-                            corrections
-                                .into_iter()
-                                .map(|(_, v)| v)
-                                .filter(|v| v.split_whitespace().count() <= 4),
-                        ),
+                        dictionary
+                            .into_iter()
+                            .map(|(k, _)| k)
+                            .chain(
+                                corrections
+                                    .into_iter()
+                                    .map(|(_, v)| v)
+                                    .filter(|v| v.split_whitespace().count() <= 4),
+                            )
+                            .chain(region.terms()),
                     );
                     symbols.clear();
                     if matches!(
@@ -156,6 +172,8 @@ pub fn launch(
                         vocab.extend(symbols.clone());
                         let aliases = rows(&db, "aliases")?;
                         vocab.extend(aliases.iter().map(|(a, b)| format!("{a} means {b}")));
+                        let mut recognition_vocab = vocab.clone();
+                        recognition_vocab.extend(region.terms());
                         let speech = vad.trim(&pcm).map_err(|e| e.to_string())?;
                         if speech.is_empty() && prefix.trim().is_empty() {
                             return Err(if pcm.iter().all(|v| v.unsigned_abs() < 30) {
@@ -175,10 +193,16 @@ pub fn launch(
                                 tauri::async_runtime::block_on(api.transcribe(
                                     &crate::audio::Speech(speech.into()),
                                     Options {
-                                        language:
-                                            (!language.is_empty()).then_some(language.as_str()),
+                                        language: if api.engine.name == "deepgram" {
+                                            region.locale().or_else(|| {
+                                                (!language.is_empty()).then_some(language.as_str())
+                                            })
+                                        } else {
+                                            (!language.is_empty())
+                                                .then_some(english::language(&language))
+                                        },
                                         translate: get(&db, "translate") == "on",
-                                        vocabulary: &vocab,
+                                        vocabulary: &recognition_vocab,
                                     },
                                 ))
                                 .map_err(|e| format!("{e:?}"))?
@@ -233,6 +257,19 @@ pub fn launch(
                                 .ok_or("Unsupported command or no selection")?
                         } else {
                             words
+                        };
+                        let result = if is_english && mode == Mode::Hold {
+                            let mut protected = vocab;
+                            protected.extend(aliases.into_iter().map(|(_, v)| v));
+                            english::finish(
+                                &result,
+                                &policy.style,
+                                &get(&db, "english_spelling"),
+                                &get(&db, "punctuation"),
+                                &protected,
+                            )
+                        } else {
+                            result
                         };
                         let result = expand(&db, &result)?;
                         if result.is_empty() || result.starts_with('[') {

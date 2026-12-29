@@ -14,6 +14,14 @@ Keep the executable, WebView2Loader.dll and resources directory together. Launch
 2. Click an editable field, hold Ctrl + Win, wait for the small dark blue waveform, and speak. Release either key to hide the waveform immediately. Release both keys to allow insertion into the original field. Processing continues in the background. Check the main window for errors. Riko Flow previews text in its own window. Double-tapping never starts hands-free recording.
 3. Choose Pause shortcut to suspend dictation. Closing the main window keeps Riko Flow in the system tray. Left-click its icon or reopen from Start to restore the window. Right-click its icon and choose Quit Riko Flow to exit.
 
+## English dictation
+
+Open Vocabulary and choose English speech. Mixed English uses Delhi, Los Angeles and London terms together. Choose India, United States or Britain for a focused vocabulary, or Personal only to skip regional hints. Local Whisper uses English with vocabulary prompts. These are not separate city accent models. If you have already configured Deepgram, selecting a region also selects its English locale. No cloud service is enabled by these preferences.
+
+When using Turbo, set the language to en in Engines for English rules. Regional settings apply on the next hold. Fast is the default local decoder. Careful uses three beam search candidates for clips of at least 1.1 seconds and can increase latency and memory use.
+
+Ordinary English dictation defaults to Commas only. This removes sentence-ending punctuation and converts pauses to commas when appropriate. Final period adds one at the end. Original keeps the recognizer or editor punctuation. Formatting preserves common technical tokens such as decimals and email addresses. Local agreement fixes are limited. Optional spelling rules cover common words and give personal vocabulary priority. Raw and code styles bypass this formatting. Shortcuts expanded as snippets retain their saved text.
+
 ## Single words and consecutive holds
 
 Hold Ctrl + Win until the waveform appears. The shortcut now waits 50 ms before requesting the microphone. Windows audio startup takes additional time. Release either key to end capture. Very brief taps under 125 ms are discarded. Release both keys so the app can type.

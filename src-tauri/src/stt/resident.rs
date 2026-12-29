@@ -9,6 +9,7 @@ pub struct Worker {
     out: BufReader<ChildStdout>,
     pub gpu: bool,
     prompt: String,
+    pub careful: bool,
     command: Command,
 }
 impl Worker {
@@ -56,6 +57,7 @@ impl Worker {
             out,
             gpu,
             prompt: String::new(),
+            careful: false,
             command,
         };
         if this.line()? != "ready" {
@@ -110,6 +112,9 @@ impl Worker {
     }
     fn request(&mut self, pcm: &[i16], use_hint: bool) -> std::io::Result<String> {
         let mut b = Vec::with_capacity(pcm.len() * 4 + 4);
+        if self.careful && use_hint && pcm.len() >= 17600 {
+            b.extend(0_i32.to_le_bytes());
+        }
         if use_hint && !self.prompt.is_empty() {
             b.extend((-(self.prompt.len() as i32)).to_le_bytes());
             b.extend_from_slice(self.prompt.as_bytes());

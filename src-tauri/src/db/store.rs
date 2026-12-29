@@ -78,6 +78,10 @@ pub fn save(app: AppHandle, group: String, key: String, value: Option<String>) -
                 | "stt_model"
                 | "cleanup_model"
                 | "endpoint"
+                | "punctuation"
+                | "english_region"
+                | "english_spelling"
+                | "speech_search"
                 | "language"
                 | "translate"
         )
